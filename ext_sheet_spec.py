@@ -152,6 +152,8 @@ def register(mcp, srv):
                         }, ensure_ascii=False)
 
                     if act == "create_body":
+                        if "profile" not in prm:
+                            return "Failed: create_body требует 'profile' в params."
                         sk5 = _find_sketch_entity(
                             part5,
                             {"plane": prm.get("plane", "xoy"), "offset": prm.get("offset", 0), "profile": prm["profile"]},
@@ -159,11 +161,18 @@ def register(mcp, srv):
                         )
                         sk7 = kompas.TransferInterface(sk5, 2, 0)
                         body = CastTo(smc.SheetMetalBodies.Add(), "ISheetMetalBody")
-                        body.Sketch = sk7
-                        body.Thickness = float(prm.get("thickness", 2.0))
-                        body.Radius = float(prm.get("radius", body.Thickness))
+                        body.Profile = sk7
+                        th = float(prm.get("thickness", 2.0))
+                        if th <= 0:
+                            return "Failed: thickness должен быть > 0."
+                        body.Thickness = th
+                        body.Radius = float(prm.get("radius", th))
                         body.BendCoefficient = float(prm.get("k_factor", 0.4))
-                        body.Direction = bool(prm.get("direction", True))
+                        # ksDirectionTypeEnum: 0=dtNormal, 1=dtReverse, 2=dtBoth, 3=dtMiddlePlane
+                        dir_val = prm.get("direction", 0)
+                        if isinstance(dir_val, bool):
+                            dir_val = 0 if dir_val else 1
+                        body.Direction = int(dir_val)
                         ok = bool(body.Update())
                         doc5.RebuildDocument()
                         ok_g, x1, y1, z1, x2, y2, z2 = part5.GetGabarit(0., 0., 0., 0., 0., 0., 0.)
@@ -178,6 +187,11 @@ def register(mcp, srv):
                                         [round(x2, 3), round(y2, 3), round(z2, 3)]] if ok_g else None,
                         }
                         if not ok or not body.Valid:
+                            try:
+                                CastTo(body, "IFeature7").Delete()
+                                doc5.RebuildDocument()
+                            except Exception:
+                                pass
                             return "Failed: листовое тело не построилось — " + json.dumps(res, ensure_ascii=False)
                         return json.dumps(res, ensure_ascii=False)
 
@@ -207,7 +221,12 @@ def register(mcp, srv):
                             "valid": bool(bend.Valid),
                             "faces": [faces0, faces1],
                         }
-                        if not ok or not bend.Valid:
+                        if not ok or not bend.Valid or faces1 == faces0:
+                            try:
+                                CastTo(bend, "IFeature7").Delete()
+                                doc5.RebuildDocument()
+                            except Exception:
+                                pass
                             return "Failed: сгиб не построился — " + json.dumps(res, ensure_ascii=False)
                         return json.dumps(res, ensure_ascii=False)
 
@@ -261,9 +280,10 @@ def register(mcp, srv):
                         return json.dumps(res, ensure_ascii=False)
 
                     if act == "export_flat_dxf":
-                        out_path = os.path.abspath(str(prm.get("path", "")))
-                        if not out_path.lower().endswith(".dxf"):
-                            return "Failed: path должен заканчиваться на .dxf."
+                        raw_path = str(prm.get("path", "")).strip()
+                        if not raw_path or not raw_path.lower().endswith(".dxf"):
+                            return "Failed: path должен быть непустым и заканчиваться на .dxf."
+                        out_path = os.path.abspath(raw_path)
                         model_path = doc7.PathName
                         if not model_path or not os.path.isfile(model_path):
                             return "Failed: сначала сохрани листовую деталь (.m3d) на диск через kompas_save_document."
@@ -290,10 +310,10 @@ def register(mcp, srv):
                             td2 = CastTo(tmp_doc, "IKompasDocument2D")
                             views = td2.ViewsAndLayersManager.Views
                             views.AddStandartViews(model_path, "Развертка", [1], 100.0, 150.0, 1.0, 20.0, 20.0)
-                            # Explicitly set ProjectionName on the associative view
+                            # Explicitly set ProjectionName on every associative view (vt_Arbitrary=2, vt_Standart=3, vt_Projected=4)
                             for vi in range(views.Count):
                                 vv = CastTo(views.View(vi), "IView")
-                                if int(vv.ViewType) == 4:  # vt_Arbitrary/Associative
+                                if int(vv.Number) > 0:
                                     try:
                                         av = CastTo(vv, "IAssociationView")
                                         av.ProjectionName = "Развертка"
@@ -301,7 +321,8 @@ def register(mcp, srv):
                                     except Exception:
                                         pass
                             CastTo(tmp_doc, "IKompasDocument2D1").RebuildDocument()
-                            ok_save = export_2d_silent(app7, tmp_doc, out_path)
+                            tmp_doc5 = kompas.ActiveDocument2D()
+                            ok_save = export_2d_silent(app7, tmp_doc, out_path, doc5=tmp_doc5)
                         finally:
                             tmp_doc.Close(0)
                             try:
@@ -352,7 +373,10 @@ def register(mcp, srv):
                         return "Failed: нет активного документа."
 
                     if act == "export_bom":
-                        out_path = os.path.abspath(str(prm.get("path", "")))
+                        raw_path = str(prm.get("path", "")).strip()
+                        if not raw_path:
+                            return "Failed: укажи path (.csv или .json) для export_bom."
+                        out_path = os.path.abspath(raw_path)
                         ext = os.path.splitext(out_path)[1].lower()
                         if ext not in (".csv", ".json"):
                             return "Failed: export_bom поддерживает только расширения .csv и .json."
@@ -382,17 +406,20 @@ def register(mcp, srv):
 
                     descs = doc7.SpecificationDescriptions
                     desc = descs.Active if descs is not None else None
-                    if desc is None and act == "list":
-                        return json.dumps({
-                            "document": doc7.PathName or doc7.Name,
-                            "count": 0,
-                            "rows": [],
-                            "note": "У документа пока нет описания спецификации.",
-                        }, ensure_ascii=False)
-                    if desc is None and act == "add_row":
-                        desc = descs.Add("", 0, "")
-                        if desc is None:
-                            return "Failed: не удалось создать описание спецификации по умолчанию."
+                    if desc is None:
+                        if act == "list":
+                            return json.dumps({
+                                "document": doc7.PathName or doc7.Name,
+                                "count": 0,
+                                "rows": [],
+                                "note": "У документа пока нет описания спецификации.",
+                            }, ensure_ascii=False)
+                        if act == "add_row":
+                            desc = descs.Add("", 0, "") if descs is not None else None
+                            if desc is None:
+                                return "Failed: не удалось создать описание спецификации по умолчанию."
+                        else:
+                            return "Failed: у документа нет описания спецификации (сначала добавь строку через add_row)."
 
                     base_objs = desc.BaseObjects
 

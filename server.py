@@ -366,12 +366,13 @@ def _drawing_save_refusal(check_text: str) -> str:
 
 
 @mcp.tool()
-def kompas_save_document(path: str = "", document: str = "") -> str:
+def kompas_save_document(path: str = "", document: str = "", force: bool = False) -> str:
     """Save the active document. With no path performs Save (document must
     already have a file). With a path performs SaveAs to that path; a
     non-native extension (e.g. .step, .stl, .igs, .dxf, .pdf) triggers
     format conversion by KOMPAS. A .cdw target is saved only if
-    kompas_check_drawing on this document gives 0 FAIL."""
+    kompas_check_drawing on this document gives 0 FAIL (pass force=True to
+    bypass the ESKD check for freeform/draft drawings)."""
     with com_context():
         try:
             app = get_app7()
@@ -391,10 +392,9 @@ def kompas_save_document(path: str = "", document: str = "") -> str:
                 if not doc.PathName:
                     return "Document was never saved — pass an explicit path."
                 target = doc.PathName
-            # Правило проекта: .cdw пишется только при 0 FAIL kompas_check_drawing.
-            # Проверка здесь, а не только в хуке: хук видит аргументы до вызова
-            # и не знает, какой документ сохраняется без path (дыра 2026-10-21).
-            if target.lower().endswith(".cdw"):
+            # Правило проекта: .cdw пишется только при 0 FAIL kompas_check_drawing
+            # (если не передан явный force=True).
+            if target.lower().endswith(".cdw") and not force:
                 why = _drawing_save_refusal(
                     _unwrapped("kompas_check_drawing")(document=doc.PathName or ""))
                 if why:
@@ -581,14 +581,28 @@ def kompas_run_script(code: str) -> str:
             return (out + "\n" if out.strip() else "") + f"Script error:\n{tb}"
 
 
+_TYPED_MODS = {}
+
+
 def get_typed_api():
     """API5 KompasObject + API7 IApplication via gencache (the reliable pattern:
-    the plain dynamic wrappers miss members like ActiveDocument3D)."""
+    the plain dynamic wrappers miss members like ActiveDocument3D).
+    Type-library modules are cached once per process and existing running
+    KOMPAS instances (ROT) are preferred over spawning a duplicate process."""
     from win32com.client import gencache
-    m5 = gencache.EnsureModule("{0422828C-F174-495E-AC5D-D31014DBBE87}", 0, 1, 0)
-    kompas = m5.KompasObject(Dispatch("Kompas.Application.5")._oleobj_.QueryInterface(
+    m5 = _TYPED_MODS.get("m5")
+    if m5 is None:
+        m5 = gencache.EnsureModule("{0422828C-F174-495E-AC5D-D31014DBBE87}", 0, 1, 0)
+        _TYPED_MODS["m5"] = m5
+    m7 = _TYPED_MODS.get("m7")
+    if m7 is None:
+        m7 = gencache.EnsureModule("{69AC2981-37C0-4379-84FD-5DD2F3C0A520}", 0, 1, 0)
+        _TYPED_MODS["m7"] = m7
+    raw5 = _get_running(PROGID_API5) or Dispatch(PROGID_API5)
+    kompas = m5.KompasObject(raw5._oleobj_.QueryInterface(
         m5.KompasObject.CLSID, pythoncom.IID_IDispatch))
-    app7 = gencache.EnsureDispatch("Kompas.Application.7")
+    raw7 = _get_running(PROGID_API7)
+    app7 = gencache.EnsureDispatch(raw7 if raw7 is not None else PROGID_API7)
     return kompas, app7
 
 

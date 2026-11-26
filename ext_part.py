@@ -7,14 +7,13 @@ Adds capabilities missing from the base server:
   and edges (with type/length/endpoints/midpoint for kompas_feature)
 - kompas_manage_feature: suppress / unsuppress / delete / rename part features
 - kompas_aux_geometry: create offset/angle planes, axes (2-point, conic, edge), 3D points
-- kompas_hole: native API7 holes (simple, counterbore, countersunk, conic)
+- kompas_hole: native API7 holes (simple, counterbore, countersunk, counterdrill, conic)
 - kompas_shell: thin-walled shell with removed faces
-- kompas_pattern: 3D patterns (linear grid, circular, mirror)
+- kompas_pattern: 3D patterns (linear/grid, circular, mirror)
 - kompas_advanced_op: revolve_boss/revolve_cut, sweep_boss/sweep_cut, loft_boss/loft_cut,
   rib, draft (incline), helix (cylindrical spiral), boolean (union/subtract/intersect)
 """
 import json
-import math
 from win32com.client import CastTo
 
 O3D_EXT = {
@@ -24,40 +23,33 @@ O3D_EXT = {
     "sketch": 5,
     "face": 6,
     "edge": 7,
-    "vertex": 8,
     "axis_2points": 10,
     "axis_conic": 11,
     "axis_edge": 12,
     "plane_offset": 14,
     "plane_angle": 15,
-    "base_extrude": 24,
-    "boss_extrude": 25,
-    "cut_extrude": 26,
     "base_rotated": 27,
     "boss_rotated": 28,
     "cut_rotated": 29,
     "base_loft": 30,
     "boss_loft": 31,
     "cut_loft": 32,
-    "chamfer": 33,
-    "fillet": 34,
     "mesh_copy": 35,
     "circular_copy": 36,
     "incline": 42,
-    "shell": 43,
     "rib": 44,
     "base_evolution": 45,
     "boss_evolution": 46,
     "cut_evolution": 47,
     "mirror": 48,
-    "mirror_all": 49,
     "cylindric_spiral": 56,
-    "point_3d": 70,
-    "operation_element": 110,
-    "body": 115,
+    "axis_ox": 71,
+    "axis_oy": 72,
+    "axis_oz": 73,
 }
 
 PLANES_MAP = {"xoy": 1, "xoz": 2, "yoz": 3}
+AXES_MAP = {"x": 71, "ox": 71, "y": 72, "oy": 72, "z": 73, "oz": 73}
 
 HOLE_TYPES = {
     "simple": 0,       # ksHTBase
@@ -85,8 +77,7 @@ def _pick_entity_by_point(part, obj_type: int, pt):
     x, y, z = float(pt[0]), float(pt[1]), float(pt[2])
     coll = part.EntityCollection(obj_type)
     coll.SelectByPoint(x, y, z)
-    n = coll.GetCount()
-    if n == 0:
+    if coll.GetCount() == 0:
         what = "грани" if obj_type == 6 else "ребра"
         raise ValueError(f"Через точку ({x}, {y}, {z}) не проходит ни одной {what}. Проверь kompas_topology.")
     return coll.First()
@@ -97,11 +88,9 @@ def _find_plane(part, plane_spec):
     or an existing plane name in the part."""
     if isinstance(plane_spec, list) and len(plane_spec) == 3:
         return _pick_entity_by_point(part, O3D_EXT["face"], plane_spec)
-    s = str(plane_spec).strip()
-    low = s.lower()
+    low = str(plane_spec).strip().lower()
     if low in PLANES_MAP:
         return part.GetDefaultEntity(PLANES_MAP[low])
-    # Search offset/angle/other planes by name
     for o3d in (14, 15, 16, 17, 18, 19, 20, 21, 22, 23):
         coll = part.EntityCollection(o3d)
         for i in range(coll.GetCount()):
@@ -112,48 +101,34 @@ def _find_plane(part, plane_spec):
 
 
 def _find_axis(part, axis_spec):
-    """Resolve an axis from 'x'/'y'/'z', a point on a straight edge [x,y,z],
-    or an existing auxiliary axis name."""
+    """Resolve an axis from native coordinate axes 'x'/'y'/'z' (o3d_axisOX/OY/OZ = 71/72/73),
+    a point on a straight edge [x,y,z], or an existing auxiliary axis name."""
     if isinstance(axis_spec, list) and len(axis_spec) == 3:
         return _pick_entity_by_point(part, O3D_EXT["edge"], axis_spec)
-    s = str(axis_spec).strip()
-    low = s.lower()
-    # Standard axes via API5 default entities (o3d_axisOX=101? Check or create via 2 planes/edge)
-    # In KOMPAS API5, standard axes can be obtained via API7 IPart7.DefaultObject(ksObj3dTypeEnum)
-    # or EntityCollection of aux axes
+    low = str(axis_spec).strip().lower()
+    if low in AXES_MAP:
+        ent = part.GetDefaultEntity(AXES_MAP[low])
+        if ent is not None:
+            return ent
     for o3d in (9, 10, 11, 12, 13):
         coll = part.EntityCollection(o3d)
         for i in range(coll.GetCount()):
             ent = coll.GetByIndex(i)
             if (getattr(ent, "name", "") or "").strip().lower() == low:
                 return ent
-    # Try building axis from two default planes for x/y/z
-    if low in ("x", "ox", "y", "oy", "z", "oz"):
-        pair = {
-            "x": (1, 2), "ox": (1, 2),   # XOY & XOZ -> X axis
-            "y": (1, 3), "oy": (1, 3),   # XOY & YOZ -> Y axis
-            "z": (2, 3), "oz": (2, 3),   # XOZ & YOZ -> Z axis
-        }[low]
-        ax = part.NewEntity(9)  # o3d_axis2Planes
-        ad = ax.GetDefinition()
-        ad.SetPlane(1, part.GetDefaultEntity(pair[0]))
-        ad.SetPlane(2, part.GetDefaultEntity(pair[1]))
-        if ax.Create():
-            return ax
     raise ValueError(f"Ось {axis_spec!r} не найдена (используй x/y/z, имя вспомогательной оси или точку [x,y,z] на ребре).")
 
 
-def _find_feature_by_target(part, top7, target: str):
+def _find_feature_by_target(top7, target: str):
     """Find a feature/sketch/aux entity by exact name, substring, or '#index'."""
     t = str(target).strip()
     if not t:
         raise ValueError("target не может быть пустым.")
-    # Search API7 IFeature7 tree
     root_feat = CastTo(top7, "IFeature7")
     subs = root_feat.SubFeatures(0, True, True)
     if subs is None:
         subs = []
-    if not isinstance(subs, (list, tuple)):
+    elif not isinstance(subs, (list, tuple)):
         subs = [subs]
 
     if t.startswith("#") and t[1:].isdigit():
@@ -184,6 +159,15 @@ def _find_feature_by_target(part, top7, target: str):
         names = [f.Name for f in partial[:10]]
         raise ValueError(f"Найдено несколько элементов по {target!r}: {names}. Уточни имя или #индекс.")
     raise ValueError(f"Элемент {target!r} не найден в дереве детали. Проверь kompas_part_tree.")
+
+
+def _safe_delete_api7(obj):
+    if obj is None:
+        return
+    try:
+        CastTo(obj, "IFeature7").Delete()
+    except Exception:
+        pass
 
 
 def _find_sketch_entity(part, name_or_spec, draw_profile_fn, default_plane="xoy"):
@@ -236,27 +220,13 @@ def _find_sketch_entity(part, name_or_spec, draw_profile_fn, default_plane="xoy"
 
 
 def _draw_extended_profile(w, profile, base_draw_fn):
-    """Draw sketch profile supporting base primitives + rect, arc, spline/open_poly."""
+    """Draw sketch profile supporting base primitives + open_poly."""
     n = 0
     for i, prim in enumerate(profile):
         if not isinstance(prim, dict) or len(prim) != 1:
             raise ValueError(f"element {i}: expected single-key dict")
         (kind, val), = prim.items()
-        if kind == "rect":
-            # [x1, y1, x2, y2]
-            x1, y1, x2, y2 = [float(c) for c in val]
-            w.ksLineSeg(x1, y1, x2, y1, 1)
-            w.ksLineSeg(x2, y1, x2, y2, 1)
-            w.ksLineSeg(x2, y2, x1, y2, 1)
-            w.ksLineSeg(x1, y2, x1, y1, 1)
-            n += 4
-        elif kind == "arc":
-            # [xc, yc, r, a1_deg, a2_deg] or [xc, yc, r, a1_deg, a2_deg, dir]
-            xc, yc, r, a1, a2 = [float(c) for c in val[:5]]
-            direction = int(val[5]) if len(val) > 5 else 1
-            w.ksArcByAngle(xc, yc, r, a1, a2, direction, 1)
-            n += 1
-        elif kind == "open_poly":
+        if kind == "open_poly":
             pts = [[float(a) for a in p] for p in val]
             for j in range(len(pts) - 1):
                 w.ksLineSeg(pts[j][0], pts[j][1], pts[j + 1][0], pts[j + 1][1], 1)
@@ -298,12 +268,20 @@ def validate_pattern_args(kind: str, target: str, params_json: str):
     k = (kind or "").strip().lower()
     if k not in ("linear", "grid", "circular", "mirror"):
         raise ValueError("kind должен быть: linear | grid | circular | mirror")
-    if not (target or "").strip():
+    tgt_s = (target or "").strip()
+    if not tgt_s:
         raise ValueError("target (имя или #индекс операции) обязателен.")
+    if tgt_s.startswith("["):
+        targets = json.loads(tgt_s)
+        if not isinstance(targets, list) or not targets:
+            raise ValueError("target JSON-список должен быть непустым.")
+        targets = [str(t).strip() for t in targets]
+    else:
+        targets = [tgt_s]
     prm = json.loads(params_json) if params_json else {}
     if not isinstance(prm, dict):
         raise ValueError("params должен быть JSON-объектом.")
-    return k, target.strip(), prm
+    return k, targets, prm
 
 
 def validate_advanced_op_args(op: str, params_json: str):
@@ -319,6 +297,18 @@ def validate_advanced_op_args(op: str, params_json: str):
     prm = json.loads(params_json) if params_json else {}
     if not isinstance(prm, dict):
         raise ValueError("params должен быть JSON-объектом.")
+    if o in ("revolve_boss", "revolve_cut", "rib") and "profile" not in prm:
+        raise ValueError(f"Для op={o!r} требуется ключ 'profile' в params.")
+    if o in ("sweep_boss", "sweep_cut") and ("profile" not in prm or "path" not in prm):
+        raise ValueError(f"Для op={o!r} требуются ключи 'profile' и 'path' в params.")
+    if o in ("loft_boss", "loft_cut") and len(prm.get("sections") or []) < 2:
+        raise ValueError(f"Для op={o!r} требуется список 'sections' минимум из 2 сечений.")
+    if o == "draft" and not (prm.get("faces") or []):
+        raise ValueError("Для op='draft' требуется непустой список 'faces': [[x,y,z], ...].")
+    if o == "boolean":
+        bt = str(prm.get("type", "union")).strip().lower()
+        if bt not in BOOLEAN_TYPES:
+            raise ValueError(f"boolean type должен быть одним из: {', '.join(sorted(BOOLEAN_TYPES))}.")
     return o, prm
 
 
@@ -353,15 +343,14 @@ def register(mcp, srv):
                     for i, f in enumerate(subs):
                         try:
                             f7 = CastTo(f, "IFeature7")
-                            rec = {
+                            items.append({
                                 "index": f"#{i}",
                                 "name": f7.Name or "",
                                 "feature_type": int(f7.FeatureType),
                                 "excluded": bool(f7.Excluded),
                                 "valid": bool(f7.Valid),
                                 "error": int(f7.ObjectError),
-                            }
-                            items.append(rec)
+                            })
                         except Exception:
                             continue
 
@@ -377,20 +366,19 @@ def register(mcp, srv):
                             "gabarit": [_round_pt([x1, y1, z1]), _round_pt([x2, y2, z2])] if ok else None,
                         })
 
-                    out = {
+                    return json.dumps({
                         "document": doc7.PathName or doc7.Name,
                         "features_count": len(items),
                         "features": items,
                         "bodies_count": len(bodies),
                         "bodies": bodies,
-                    }
-                    return json.dumps(out, ensure_ascii=False)
+                    }, ensure_ascii=False)
             except Exception as e:
                 return f"Failed: {srv.format_error(e)}"
 
     @mcp.tool()
     def kompas_topology(what: str = "all", document: str = "", max_items: int = 80) -> str:
-        """Инспекция топологии конечных тел 3D-детали: тела, грани и рёбра.
+        """Инспекция топологии конечных тел 3D-детали: тела, грани и рёбра (без эскизных кромок).
         what: all | bodies | faces | edges.
         Для каждой грани выдаёт тип (planar/cylinder/cone/sphere/torus/other), площадь, радиус,
         точку на грани и нормаль; для каждого ребра — тип (line/circle/arc/other), длину, концы
@@ -485,6 +473,11 @@ def register(mcp, srv):
                                 break
                             ent = ec.GetByIndex(i)
                             ed = ent.GetDefinition()
+                            try:
+                                if ed.sketchEdge:
+                                    continue
+                            except Exception:
+                                pass
                             if ed.IsLineSeg():
                                 kind = "line"
                             elif ed.IsCircle():
@@ -564,14 +557,19 @@ def register(mcp, srv):
                     top7 = d3.TopPart
                     faces0 = part5.EntityCollection(6).GetCount()
 
-                    feat = _find_feature_by_target(part5, top7, target)
+                    feat = _find_feature_by_target(top7, target)
                     old_name = feat.Name
                     if act == "suppress":
                         feat.Excluded = True
                     elif act == "unsuppress":
                         feat.Excluded = False
                     elif act == "rename":
-                        feat.Name = new_name.strip()
+                        mo = CastTo(feat, "IModelObject")
+                        mo.Name = new_name.strip()
+                        try:
+                            mo.Update()
+                        except Exception:
+                            pass
                     elif act == "delete":
                         feat.Delete()
 
@@ -661,6 +659,7 @@ def register(mcp, srv):
                         if prm.get("name"):
                             pt.Name = str(prm["name"])
                         if not pt.Update():
+                            _safe_delete_api7(pt)
                             return "Failed: не удалось создать 3D-точку."
                         created_name = pt.Name
 
@@ -682,6 +681,9 @@ def register(mcp, srv):
                         if prm.get("name"):
                             ax.Name = str(prm["name"])
                         if not ax.Update():
+                            _safe_delete_api7(ax)
+                            _safe_delete_api7(pt1)
+                            _safe_delete_api7(pt2)
                             return "Failed: не удалось создать ось по двум точкам."
                         created_name = ax.Name
 
@@ -731,11 +733,11 @@ def register(mcp, srv):
         diameter: диаметр отверстия (мм).
         depth: глубина (мм), игнорируется при through=True.
         through: True = сквозное отверстие, False = глухое на depth.
-        hole_type: simple | counterbore (цековка) | countersunk (зенковка) | conic (коническое).
+        hole_type: simple | counterbore (цековка) | countersunk (зенковка) | counterdrill (цековка+зенковка) | conic (коническое).
         params (JSON, опционально):
-          - direction: bool (сменить направление сверления, если не попало в тело — сервер пробует авто-инверсию)
-          - counterbore_d, counterbore_depth (для counterbore)
-          - countersunk_d, countersunk_angle (для countersunk, угол в градусах, напр. 90)
+          - direction: bool (сменить направление сверления; если не задано — авто-инверсия при сверлении в воздух)
+          - counterbore_d, counterbore_depth (для counterbore и counterdrill)
+          - countersunk_d, countersunk_angle (для countersunk и counterdrill, угол в градусах, напр. 90)
           - cone_angle (для conic, угол конуса в градусах)
           - end_angle (угол конического дна глухого отверстия, напр. 118; по умолчанию плоское дно)"""
         try:
@@ -763,7 +765,6 @@ def register(mcp, srv):
                     face7 = kompas.TransferInterface(face5, 2, 0)  # ksAPI7Dual = 2
                     mc = CastTo(top7, "IModelContainer")
 
-                    # Create a 3D positioning point at pt so the hole lands at exact coordinates
                     p3d = mc.Points3D.Add()
                     p3d.X, p3d.Y, p3d.Z = pt[0], pt[1], pt[2]
                     p3d.Update()
@@ -776,7 +777,7 @@ def register(mcp, srv):
                         if not thr:
                             h.Depth = dep
                         if "end_angle" in prm:
-                            h.EndFaceType = 1  # conical bottom
+                            h.EndFaceType = 1
                             h.EndFaceAngle = float(prm["end_angle"])
                         disp = CastTo(h, "IHoleDisposal")
                         disp.BaseSurface = face7
@@ -798,10 +799,20 @@ def register(mcp, srv):
                                     cs.CountersinkDiameter = float(prm["countersunk_d"])
                                 if "countersunk_angle" in prm:
                                     cs.CountersinkAngle = float(prm["countersunk_angle"])
+                            elif ht == "counterdrill":
+                                cd = CastTo(hp, "ICountersinkSpotfacingHoleParameters")
+                                if "counterbore_d" in prm:
+                                    cd.SpotfacingCountersinkDiameter = float(prm["counterbore_d"])
+                                if "counterbore_depth" in prm:
+                                    cd.SpotfacingDepth = float(prm["counterbore_depth"])
+                                if "countersunk_angle" in prm:
+                                    cd.CountersinkAngle = float(prm["countersunk_angle"])
                             elif ht == "conic":
                                 cn = CastTo(hp, "IConicHoleParameters")
                                 if "cone_angle" in prm:
-                                    cn.ConeAngle = float(prm["cone_angle"])
+                                    cn.ConicAngle = float(prm["cone_angle"])
+                                if "conic_d" in prm:
+                                    cn.ConicDiameter = float(prm["conic_d"])
                         ok = bool(h.Update())
                         doc5.RebuildDocument()
                         return h, ok
@@ -811,12 +822,8 @@ def register(mcp, srv):
                     faces1 = part5.EntityCollection(6).GetCount()
                     mass1 = float(top7.Mass)
 
-                    # Auto-flip direction if hole carved into empty air (when direction not explicitly forced)
                     if user_dir is None and (not ok or (faces1 == faces0 and abs(mass1 - mass0) < 1e-6)):
-                        try:
-                            CastTo(h_obj, "IFeature7").Delete()
-                        except Exception:
-                            pass
+                        _safe_delete_api7(h_obj)
                         h_obj, ok = _try_hole(True)
                         faces1 = part5.EntityCollection(6).GetCount()
                         mass1 = float(top7.Mass)
@@ -835,10 +842,9 @@ def register(mcp, srv):
                         "mass": [round(mass0, 4), round(mass1, 4)],
                     }
                     if not ok or not changed:
-                        try:
-                            CastTo(h_obj, "IFeature7").Delete()
-                        except Exception:
-                            pass
+                        _safe_delete_api7(h_obj)
+                        _safe_delete_api7(p3d)
+                        doc5.RebuildDocument()
                         return "Failed: отверстие не изменило геометрию модели (проверь точку на грани и диаметр) — " + json.dumps(res, ensure_ascii=False)
                     return json.dumps(res, ensure_ascii=False)
             except Exception as e:
@@ -878,7 +884,7 @@ def register(mcp, srv):
 
                     mc = CastTo(top7, "IModelContainer")
                     sh = mc.Shells.Add()
-                    sh.ThinType = bool(outward)
+                    sh.ThinType = not bool(outward)  # True(1)=внутрь, False(0)=наружу
                     sh.Thickness = th
                     if pts:
                         f7_list = []
@@ -903,6 +909,8 @@ def register(mcp, srv):
                         "mass": [round(mass0, 4), round(mass1, 4)],
                     }
                     if not ok or not changed:
+                        _safe_delete_api7(sh)
+                        doc5.RebuildDocument()
                         return "Failed: оболочка не построилась (возможно слишком большая толщина стенки) — " + json.dumps(res, ensure_ascii=False)
                     return json.dumps(res, ensure_ascii=False)
             except Exception as e:
@@ -919,7 +927,7 @@ def register(mcp, srv):
           - circular:      {"axis": "z"|"x"|"y"|[x,y,z], "count": 6, "angle"?: 360.0, "full_circle"?: true}
           - mirror:        {"plane": "xoy"|"xoz"|"yoz"|"имя"|[x,y,z]}"""
         try:
-            k, tgt, prm = validate_pattern_args(kind, target, params)
+            k, targets, prm = validate_pattern_args(kind, target, params)
         except Exception as e:
             return f"Failed: {e}"
         with srv.com_context():
@@ -939,9 +947,7 @@ def register(mcp, srv):
                     faces0 = part5.EntityCollection(6).GetCount()
                     mass0 = float(top7.Mass)
 
-                    # Resolve target feature(s) to actual IModelObject (NOT child faces from ModelObjects(0)!)
                     mc = CastTo(top7, "IModelContainer")
-                    targets = json.loads(tgt) if tgt.startswith("[") else [tgt]
                     mc_all = mc.Objects(0)
                     if mc_all is None:
                         mc_all = []
@@ -958,7 +964,7 @@ def register(mcp, srv):
 
                     api7_ops = []
                     for t_item in targets:
-                        f7 = _find_feature_by_target(part5, top7, str(t_item))
+                        f7 = _find_feature_by_target(top7, t_item)
                         nm_low = (f7.Name or "").strip().lower()
                         obj7 = by_name.get(nm_low)
                         if obj7 is None:
@@ -1009,6 +1015,7 @@ def register(mcp, srv):
                         pat = CastTo(mc.FeaturePatterns.Add(O3D_EXT["mirror"]), "IMirrorPattern")
                         pl_5 = _find_plane(part5, prm.get("plane", "yoz"))
                         pat.Plane = kompas.TransferInterface(pl_5, 2, 0)
+                        pat.SaveInitialObjects = bool(prm.get("keep_original", True))
                         pat.InitialObjects = api7_ops
                         ok = bool(pat.Update())
 
@@ -1027,10 +1034,8 @@ def register(mcp, srv):
                         "mass": [round(mass0, 4), round(mass1, 4)],
                     }
                     if not ok or not changed:
-                        try:
-                            CastTo(pat, "IFeature7").Delete()
-                        except Exception:
-                            pass
+                        _safe_delete_api7(pat)
+                        doc5.RebuildDocument()
                         return "Failed: массив не изменил модель — " + json.dumps(res, ensure_ascii=False)
                     return json.dumps(res, ensure_ascii=False)
             except Exception as e:
@@ -1072,6 +1077,7 @@ def register(mcp, srv):
                     bodies0 = part5.BodyCollection().GetCount()
                     mass0 = float(top7.Mass)
                     created_obj = None
+                    is_api7_obj = False
                     ok = False
 
                     if o in ("revolve_boss", "revolve_cut"):
@@ -1080,7 +1086,10 @@ def register(mcp, srv):
                             {"plane": prm.get("plane", "xoy"), "offset": prm.get("offset", 0), "profile": prm["profile"]},
                             draw_fn,
                         )
-                        o3d_id = O3D_EXT["boss_rotated"] if o == "revolve_boss" else O3D_EXT["cut_rotated"]
+                        if o == "revolve_boss":
+                            o3d_id = O3D_EXT["base_rotated"] if bodies0 == 0 else O3D_EXT["boss_rotated"]
+                        else:
+                            o3d_id = O3D_EXT["cut_rotated"]
                         created_obj = part5.NewEntity(o3d_id)
                         d = created_obj.GetDefinition()
                         d.SetSketch(sk)
@@ -1102,10 +1111,7 @@ def register(mcp, srv):
                         ok = bool(created_obj.Create())
 
                     elif o in ("loft_boss", "loft_cut"):
-                        secs = prm.get("sections") or []
-                        if len(secs) < 2:
-                            return "Failed: loft требует минимум 2 сечения в sections."
-                        sketches = [_find_sketch_entity(part5, s, draw_fn) for s in secs]
+                        sketches = [_find_sketch_entity(part5, s, draw_fn) for s in prm["sections"]]
                         if o == "loft_boss":
                             o3d_id = O3D_EXT["base_loft"] if bodies0 == 0 else O3D_EXT["boss_loft"]
                         else:
@@ -1128,21 +1134,17 @@ def register(mcp, srv):
                         d.SetSketch(sk)
                         th = float(prm.get("thickness", 5.0))
                         sym = bool(prm.get("symmetric", True))
-                        # thinType: 0=middle/symmetric, 1=normal, 2=reverse
                         d.SetThinParam(0 if sym else 1, th, th)
                         ok = bool(created_obj.Create())
 
                     elif o == "draft":
                         pl = _find_plane(part5, prm.get("plane", "xoy"))
-                        fpts = prm.get("faces") or []
-                        if not fpts:
-                            return "Failed: draft требует faces=[[x,y,z], ...]."
                         created_obj = part5.NewEntity(O3D_EXT["incline"])
                         d = created_obj.GetDefinition()
                         d.SetPlane(pl)
                         d.angle = float(prm.get("angle", 5.0))
                         arr = d.FaceArray()
-                        for pt in fpts:
+                        for pt in prm["faces"]:
                             arr.Add(_pick_entity_by_point(part5, O3D_EXT["face"], pt))
                         ok = bool(created_obj.Create())
 
@@ -1154,24 +1156,21 @@ def register(mcp, srv):
                         d.diam = float(prm.get("diameter", 20.0))
                         d.step = float(prm.get("step", 5.0))
                         d.turn = float(prm.get("turns", 4.0))
-                        d.buildMode = 0  # by turns and step
+                        d.buildMode = 0
                         d.buildDir = bool(prm.get("right", True))
                         if "center" in prm and len(prm["center"]) == 2:
                             d.SetLocation(float(prm["center"][0]), float(prm["center"][1]))
                         ok = bool(created_obj.Create())
 
                     elif o == "boolean":
-                        btype = BOOLEAN_TYPES.get(str(prm.get("type", "union")).strip().lower())
-                        if not btype:
-                            return f"Failed: boolean type должен быть одним из {sorted(BOOLEAN_TYPES)}."
+                        btype = BOOLEAN_TYPES[str(prm.get("type", "union")).strip().lower()]
                         mc = CastTo(top7, "IModelContainer")
-                        # Collect API7 bodies from part5 BodyCollection via TransferInterface
                         bc = part5.BodyCollection()
                         n_b = bc.GetCount()
                         base_idx = int(prm.get("base_body", 0))
-                        tool_idxs = [int(i) for i in (prm.get("tool_bodies") or [1])]
-                        if base_idx >= n_b or any(i >= n_b for i in tool_idxs):
-                            return f"Failed: индексы тел вне диапазона (всего тел: {n_b})."
+                        tool_idxs = [int(i) for i in (prm.get("tool_bodies") if "tool_bodies" in prm else [1])]
+                        if not tool_idxs or not (0 <= base_idx < n_b) or any(not (0 <= i < n_b) or i == base_idx for i in tool_idxs):
+                            return f"Failed: некорректные индексы тел base={base_idx}, tools={tool_idxs} (всего тел: {n_b})."
                         b7_list = [kompas.TransferInterface(bc.GetByIndex(i), 2, 0) for i in range(n_b)]
                         bf = mc.Booleans.Add()
                         bf.BooleanType = btype
@@ -1179,6 +1178,7 @@ def register(mcp, srv):
                         bf.ModifyObjects = [b7_list[i] for i in tool_idxs]
                         ok = bool(bf.Update())
                         created_obj = bf
+                        is_api7_obj = True
 
                     doc5.RebuildDocument()
                     faces1 = part5.EntityCollection(6).GetCount()
@@ -1186,6 +1186,7 @@ def register(mcp, srv):
                     mass1 = float(top7.Mass)
                     ok_g, x1, y1, z1, x2, y2, z2 = part5.GetGabarit(0., 0., 0., 0., 0., 0., 0.)
 
+                    changed = (faces1 != faces0) or (bodies1 != bodies0) or abs(mass1 - mass0) > 1e-6
                     res = {
                         "document": doc7.PathName or doc7.Name,
                         "op": o,
@@ -1195,8 +1196,16 @@ def register(mcp, srv):
                         "mass": [round(mass0, 4), round(mass1, 4)],
                         "gabarit": [_round_pt([x1, y1, z1]), _round_pt([x2, y2, z2])] if ok_g else None,
                     }
-                    if not ok:
-                        return "Failed: операция не построилась — " + json.dumps(res, ensure_ascii=False)
+                    if not ok or (o != "helix" and not changed):
+                        if is_api7_obj:
+                            _safe_delete_api7(created_obj)
+                        elif created_obj is not None:
+                            try:
+                                doc5.DeleteObject(created_obj)
+                            except Exception:
+                                pass
+                        doc5.RebuildDocument()
+                        return "Failed: операция не построилась или не изменила геометрию — " + json.dumps(res, ensure_ascii=False)
                     return json.dumps(res, ensure_ascii=False)
             except Exception as e:
                 return f"Failed: {srv.format_error(e)}"

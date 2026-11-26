@@ -20,7 +20,6 @@ MATE_TYPES = {
     "distance": 5,       # mc_Distance
     "angle": 6,          # mc_Angle
     "in_place": 7,       # mc_InPlace
-    "symmetric": 11,     # mc_Symmetric
 }
 MATE_TYPE_NAMES = {v: k for k, v in MATE_TYPES.items()}
 
@@ -74,7 +73,7 @@ def _find_top_part(top7, match: str):
     if len(exact) == 1:
         return exact[0]
     if len(exact) > 1:
-        return exact[0]
+        raise ValueError(f"Найдено {len(exact)} компонентов с точным именем {match!r} (индексы: {[f'#{i}' for i, _ in exact[:10]]}). Укажи '#индекс'.")
     if len(partial) == 1:
         return partial[0]
     if len(partial) > 1:
@@ -196,7 +195,15 @@ def register(mcp, srv):
                             "value": round(float(m.ParamValue), 4) if mt in (5, 6) else None,
                         }
                         if not ok or not valid:
-                            return "Failed: сопряжение не валидно (проверь объекты и тип) — " + json.dumps(res, ensure_ascii=False)
+                            try:
+                                CastTo(m, "IFeature7").Delete()
+                            except Exception:
+                                try:
+                                    doc5.DeleteObject(kompas.TransferInterface(m, 1, 0))
+                                except Exception:
+                                    pass
+                            doc5.RebuildDocument()
+                            return "Failed: сопряжение не валидно и удалено (проверь объекты и тип) — " + json.dumps(res, ensure_ascii=False)
                         return json.dumps(res, ensure_ascii=False)
 
                     # Find target mate for set_param / delete
@@ -337,8 +344,11 @@ def register(mcp, srv):
                         }, ensure_ascii=False)
 
                     if act == "replace":
-                        new_file = os.path.abspath(str(prm.get("file", "")))
-                        if not new_file or not os.path.isfile(new_file):
+                        raw_file = str(prm.get("file", "")).strip()
+                        if not raw_file:
+                            return "Failed: укажи file в params."
+                        new_file = os.path.abspath(raw_file)
+                        if not os.path.isfile(new_file):
                             return f"Failed: файл замены не найден: {new_file}"
                         old_file = p7.FileName
                         p5.fileName = new_file

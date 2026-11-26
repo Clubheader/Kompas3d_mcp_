@@ -66,17 +66,29 @@ def test_validate_hole_args():
 
 
 def test_validate_pattern_and_advanced_args():
-    k, tgt, prm = ext_part.validate_pattern_args("circular", "#2", '{"axis":"z","count":6}')
-    assert k == "circular" and tgt == "#2" and prm["count"] == 6
+    k, targets, prm = ext_part.validate_pattern_args("circular", "#2", '{"axis":"z","count":6}')
+    assert k == "circular" and targets == ["#2"] and prm["count"] == 6
+    k2, targets2, _ = ext_part.validate_pattern_args("linear", '["Отверстие:1","Отверстие:2"]', "{}")
+    assert k2 == "linear" and targets2 == ["Отверстие:1", "Отверстие:2"]
     with pytest.raises(ValueError):
         ext_part.validate_pattern_args("spiral", "#2", "{}")
     with pytest.raises(ValueError):
         ext_part.validate_pattern_args("linear", "", "{}")
+    with pytest.raises(ValueError):
+        ext_part.validate_pattern_args("linear", "[]", "{}")
 
     op, prm = ext_part.validate_advanced_op_args("sweep_boss", '{"profile":[],"path":[]}')
     assert op == "sweep_boss"
     with pytest.raises(ValueError):
         ext_part.validate_advanced_op_args("magic_op", "{}")
+    with pytest.raises(ValueError):
+        ext_part.validate_advanced_op_args("sweep_boss", '{"profile":[]}')
+    with pytest.raises(ValueError):
+        ext_part.validate_advanced_op_args("loft_boss", '{"sections":[1]}')
+    with pytest.raises(ValueError):
+        ext_part.validate_advanced_op_args("draft", '{"plane":"xoy"}')
+    with pytest.raises(ValueError):
+        ext_part.validate_advanced_op_args("boolean", '{"type":"xor"}')
 
 
 def test_validate_mate_and_assembly_ops():
@@ -96,11 +108,12 @@ def test_validate_mate_and_assembly_ops():
 def test_validate_draw_2d_and_manage():
     items = ext_draw2d.validate_draw_2d_args('[{"type":"line","x1":0,"y1":0,"x2":10,"y2":10},{"type":"circle","xc":5,"yc":5,"r":3}]')
     assert len(items) == 2
-    # single dict accepted too
     items2 = ext_draw2d.validate_draw_2d_args('{"type":"rectangle","x":0,"y":0,"w":20,"h":10}')
     assert len(items2) == 1
     with pytest.raises(ValueError):
         ext_draw2d.validate_draw_2d_args('[{"type":"bogus"}]')
+    with pytest.raises(ValueError):
+        ext_draw2d.validate_draw_2d_args('[{"type":"line","x1":0}]')
     with pytest.raises(ValueError):
         ext_draw2d.validate_draw_2d_args('[]')
 

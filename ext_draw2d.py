@@ -8,7 +8,6 @@ title block / stamp, technical demand, rebuild, DXF/DWG/PDF export):
 - kompas_drawing_manage: manage views, layers, objects, stamp, tech demand, exports
 """
 import json
-import math
 import os
 import tempfile
 from win32com.client import CastTo
@@ -16,9 +15,10 @@ from win32com.client import CastTo
 import api_index
 
 
-def export_2d_silent(app7, doc7, out_path: str) -> bool:
+def export_2d_silent(app7, doc7, out_path: str, doc5=None) -> bool:
     """Export an open 2D drawing/fragment to .dxf/.dwg/.pdf without modal dialogs.
-    Uses IApplication.Converter(Libs\\ImpExp\\dwgdxfExp.rtw) with ShowParam=False for DXF/DWG."""
+    For DXF prefers native API5 ksSaveToDXF (zero temp files, does not alter doc7.PathName).
+    Falls back to IApplication.Converter(Libs\\ImpExp\\dwgdxfExp.rtw) with ShowParam=False."""
     out_path = os.path.abspath(out_path)
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     ext = os.path.splitext(out_path)[1].lower()
@@ -29,6 +29,12 @@ def export_2d_silent(app7, doc7, out_path: str) -> bool:
         pass
     tmp_src = None
     try:
+        if ext == ".dxf" and doc5 is not None:
+            try:
+                if bool(doc5.ksSaveToDXF(out_path)) and os.path.isfile(out_path):
+                    return True
+            except Exception:
+                pass
         if ext in (".dxf", ".dwg"):
             kompas_root = os.path.dirname(api_index.KOMPAS_BIN.rstrip("\\/"))
             rtw = os.path.join(kompas_root, "Libs", "ImpExp", "dwgdxfExp.rtw")
@@ -39,7 +45,7 @@ def export_2d_silent(app7, doc7, out_path: str) -> bool:
                     os.close(fd)
                     doc7.SaveAs(tmp_src)
                     src_path = tmp_src
-                else:
+                elif getattr(doc7, "Changed", False):
                     doc7.Save()
                 conv = app7.Converter(rtw)
                 fmt_code = 1 if ext == ".dxf" else 2  # FORMAT_DXF=1, FORMAT_DWG=2
@@ -97,6 +103,25 @@ def _style_id(val, default=1) -> int:
     return default
 
 
+_REQUIRED_2D_KEYS = {
+    "line": ("x1", "y1", "x2", "y2"),
+    "circle": ("xc", "yc", "r"),
+    "arc": ("xc", "yc", "r", "a1", "a2"),
+    "arc_3pt": ("x1", "y1", "x2", "y2", "x3", "y3"),
+    "rectangle": ("x", "y", "w", "h"),
+    "rect": ("x", "y", "w", "h"),
+    "polyline": ("points",),
+    "polygon": ("xc", "yc", "r"),
+    "ellipse": ("xc", "yc", "a", "b"),
+    "point": ("x", "y"),
+    "text": ("x", "y", "text"),
+    "linear_dim": ("x1", "y1", "x2", "y2"),
+    "diam_dim": ("xc", "yc", "r"),
+    "rad_dim": ("xc", "yc", "r"),
+    "angle_dim": ("xc", "yc", "x1", "y1", "x2", "y2"),
+}
+
+
 def validate_draw_2d_args(primitives: str):
     items = json.loads(primitives) if isinstance(primitives, str) else primitives
     if isinstance(items, dict):
@@ -109,6 +134,9 @@ def validate_draw_2d_args(primitives: str):
         t = str(it["type"]).strip().lower()
         if t not in DRAW_2D_KINDS:
             raise ValueError(f"элемент {i}: неизвестный type={t!r}. Допустимые: {', '.join(DRAW_2D_KINDS)}.")
+        miss = [k for k in _REQUIRED_2D_KEYS[t] if k not in it]
+        if miss:
+            raise ValueError(f"элемент {i} ({t}): отсутствуют обязательные ключи: {', '.join(miss)}.")
     return items
 
 
@@ -292,11 +320,13 @@ def register(mcp, srv):
                             itxt.Str = str(it.get("text", ""))
                             if "height" in it:
                                 try:
-                                    line0 = itxt.TextLine(0)
-                                    item0 = line0.TextItem(0)
-                                    font = CastTo(item0, "ITextFont")
-                                    font.Height = float(it["height"])
-                                    item0.Update()
+                                    h_val = float(it["height"])
+                                    for li in range(itxt.Count):
+                                        ln = itxt.TextLine(li)
+                                        for ii in range(ln.Count):
+                                            item = ln.TextItem(ii)
+                                            CastTo(item, "ITextFont").Height = h_val
+                                            item.Update()
                                 except Exception:
                                     pass
                             ok = bool(txt_obj.Update())
@@ -331,11 +361,15 @@ def register(mcp, srv):
                             created.append({"i": idx, "type": t, "ref": int(dim.Reference), "ok": ok})
 
                         elif t == "angle_dim":
-                            dim = sym.AngleDimensions.Add()
-                            dim.Xc, dim.Yc = float(it["xc"]), float(it["yc"])
-                            dim.X1, dim.Y1 = float(it["x1"]), float(it["y1"])
-                            dim.X2, dim.Y2 = float(it["x2"]), float(it["y2"])
+                            dim = CastTo(sym.AngleDimensions.Add(10), "IAngleDimension")  # ksDrADimension = 10
+                            xc, yc = float(it["xc"]), float(it["yc"])
+                            x1, y1 = float(it["x1"]), float(it["y1"])
+                            x2, y2 = float(it["x2"]), float(it["y2"])
+                            dim.Xc, dim.Yc = xc, yc
+                            dim.X1, dim.Y1 = x1, y1
+                            dim.X2, dim.Y2 = x2, y2
                             dim.Radius = float(it.get("r", 15.0))
+                            dim.Direction = bool(it.get("direction", False))
                             ok = bool(dim.Update())
                             created.append({"i": idx, "type": t, "ref": int(dim.Reference), "ok": ok})
 
@@ -423,8 +457,11 @@ def register(mcp, srv):
                         }, ensure_ascii=False)
 
                     if act == "create_std_views":
-                        model_path = os.path.abspath(str(prm.get("model", "")))
-                        if not model_path or not os.path.isfile(model_path):
+                        raw_model = str(prm.get("model", "")).strip()
+                        if not raw_model:
+                            return "Failed: укажи model (путь к .m3d/.a3d) в params."
+                        model_path = os.path.abspath(raw_model)
+                        if not os.path.isfile(model_path):
                             return f"Failed: 3D-модель не найдена: {model_path}"
                         proj = str(prm.get("projection", "#Спереди"))
                         # ProjectionsTypes: list of standard view codes (1=main, 2=top, 4=left, 8=right, etc.)
@@ -578,20 +615,29 @@ def register(mcp, srv):
                                 t = stamp.Text(int(cid))
                                 t.Str = str(text)
                                 written[str(cid)] = str(text)
-                            ok = bool(stamp.Update())
-                            # Read back to verify
+                            stamp.Update()
+                            # Read back to verify (IStamp.Update() bool is unreliable in KOMPAS)
                             readback = {}
                             for cid in written:
                                 try:
                                     readback[cid] = (stamp.Text(int(cid)).Str or "").strip()
                                 except Exception:
                                     pass
-                            return json.dumps({
+                            mismatched = {
+                                k: {"wanted": v.strip(), "actual": readback.get(k, "")}
+                                for k, v in written.items()
+                                if readback.get(k, "") != v.strip()
+                            }
+                            out_stamp = {
                                 "document": doc7.PathName or doc7.Name,
                                 "sheet": sheet_idx,
-                                "updated": ok,
+                                "ok": not mismatched,
                                 "cells": readback,
-                            }, ensure_ascii=False)
+                            }
+                            if mismatched:
+                                out_stamp["mismatched"] = mismatched
+                                out_stamp["hint"] = "Некоторые ячейки (напр. 1/2/3) могли быть перезаписаны синхронизацией с ассоциативной 3D-моделью."
+                            return json.dumps(out_stamp, ensure_ascii=False)
 
                     if act in ("get_tech_demand", "set_tech_demand"):
                         if doc7.DocumentType != 1:
@@ -616,12 +662,13 @@ def register(mcp, srv):
                             }, ensure_ascii=False)
 
                     if act == "export":
-                        out_path = os.path.abspath(str(prm.get("path", "")))
-                        if not out_path:
+                        raw_path = str(prm.get("path", "")).strip()
+                        if not raw_path:
                             return "Failed: укажи path для экспорта (.dxf / .dwg / .pdf)."
+                        out_path = os.path.abspath(raw_path)
                         ext = os.path.splitext(out_path)[1].lower()
                         if ext in (".dxf", ".dwg", ".pdf"):
-                            ok = export_2d_silent(app7, doc7, out_path)
+                            ok = export_2d_silent(app7, doc7, out_path, doc5=doc5)
                             return json.dumps({
                                 "document": doc7.PathName or doc7.Name,
                                 "path": out_path,
