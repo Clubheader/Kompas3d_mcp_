@@ -78,9 +78,14 @@ LINE_STYLES = {
 
 DRAW_2D_KINDS = (
     "line", "circle", "arc", "arc_3pt", "rectangle", "rect",
-    "polyline", "polygon", "ellipse", "point", "text",
+    "polyline", "polygon", "ellipse", "spline", "point", "text",
+    "leader", "hatch",
     "linear_dim", "diam_dim", "rad_dim", "angle_dim",
 )
+
+LEADER_ARROWS = {"none": 0, "dot": 1, "arrow": 2}
+SHEET_FORMATS = {"a0": 0, "a1": 1, "a2": 2, "a3": 3, "a4": 4, "a5": 5}
+SHEET_FORMAT_NAMES = {v: k.upper() for k, v in SHEET_FORMATS.items()}
 
 DRAWING_MANAGE_ACTIONS = (
     "list_views", "create_view", "create_std_views", "edit_view", "set_active_view", "rebuild_views",
@@ -88,6 +93,7 @@ DRAWING_MANAGE_ACTIONS = (
     "list_objects", "delete_object",
     "get_stamp", "set_stamp",
     "get_tech_demand", "set_tech_demand",
+    "get_sheet_format", "set_sheet_format", "zoom_all",
     "export",
 )
 
@@ -113,8 +119,11 @@ _REQUIRED_2D_KEYS = {
     "polyline": ("points",),
     "polygon": ("xc", "yc", "r"),
     "ellipse": ("xc", "yc", "a", "b"),
+    "spline": ("points",),
     "point": ("x", "y"),
     "text": ("x", "y", "text"),
+    "leader": ("x0", "y0", "xt", "yt", "text"),
+    "hatch": (),
     "linear_dim": ("x1", "y1", "x2", "y2"),
     "diam_dim": ("xc", "yc", "r"),
     "rad_dim": ("xc", "yc", "r"),
@@ -137,6 +146,8 @@ def validate_draw_2d_args(primitives: str):
         miss = [k for k in _REQUIRED_2D_KEYS[t] if k not in it]
         if miss:
             raise ValueError(f"элемент {i} ({t}): отсутствуют обязательные ключи: {', '.join(miss)}.")
+        if t == "hatch" and "points" not in it and "circle" not in it:
+            raise ValueError(f"элемент {i} (hatch): нужен ключ 'points' ([[x,y],...]) или 'circle' ([xc,yc,r]).")
     return items
 
 
@@ -179,9 +190,10 @@ def register(mcp, srv):
     """Register direct 2D drafting & drawing management tools."""
 
     @mcp.tool()
-    def kompas_draw_2d(primitives: str, view: int = -1, layer: int = -1, document: str = "") -> str:
+    def kompas_draw_2d(primitives: str = "", view: int = -1, layer: int = -1, document: str = "",
+                       primitives_file: str = "", compact: bool = True, zoom_all: bool = False) -> str:
         """Прямое интерактивное 2D-черчение в активном чертеже (.cdw) или фрагменте (.frw).
-        primitives: JSON-список (или один объект) примитивов:
+        primitives: JSON-список (или один объект) примитивов (либо укажи primitives_file — путь к JSON-файлу):
           - {"type":"line", "x1":0,"y1":0,"x2":100,"y2":0, "style"?:"main"|"thin"|"axis"|"dashed"|1}
           - {"type":"circle", "xc":50,"yc":50,"r":20, "style"?:1}
           - {"type":"arc", "xc":50,"yc":50,"r":20,"a1":0,"a2":90,"dir"?:1,"style"?:1}
@@ -190,16 +202,29 @@ def register(mcp, srv):
           - {"type":"polyline", "points":[[0,0],[50,0],[50,30]],"closed"?:true,"style"?:1}
           - {"type":"polygon", "xc":0,"yc":0,"r":25,"sides":6,"angle"?:0,"describe"?:false,"style"?:1}
           - {"type":"ellipse", "xc":0,"yc":0,"a":30,"b":15,"angle"?:0,"style"?:1}
+          - {"type":"spline", "points":[[0,0],[20,15],[40,0]],"closed"?:false,"style"?:1}
           - {"type":"point", "x":10,"y":20,"style"?:0}
           - {"type":"text", "x":10,"y":10,"text":"Надпись","height"?:5.0,"angle"?:0}
+          - {"type":"leader", "x0":120,"y0":90,"xt":100,"yt":70,"text":"1","under"?:"...","arrow"?:"arrow"|"dot"|"none"}
+          - {"type":"hatch", "points":[[0,0],[40,0],[40,20],[0,20]]|"circle":[50,50,15],"angle"?:45,"step"?:2.5,"style"?:0,"keep_boundary"?:false}
           - {"type":"linear_dim", "x1":0,"y1":0,"x2":100,"y2":0,"x3"?:50,"y3"?:-15,"orientation"?:0}
           - {"type":"diam_dim", "xc":50,"yc":50,"r":20,"angle"?:45}
           - {"type":"rad_dim", "xc":50,"yc":50,"r":20,"angle"?:45}
           - {"type":"angle_dim", "xc":0,"yc":0,"x1":20,"y1":0,"x2":0,"y2":20,"r"?:15}
         view: номер вида (-1 = текущий активный вид).
-        layer: номер слоя (-1 = текущий активный слой)."""
+        layer: номер слоя (-1 = текущий активный слой).
+        primitives_file: путь к JSON-файлу со списком примитивов (альтернатива длинному аргументу primitives).
+        compact: при >20 элементах возвращать сводку вместо полного списка refs (экономия контекста).
+        zoom_all: True — показать лист целиком после построения."""
         try:
-            items = validate_draw_2d_args(primitives)
+            raw_prims = primitives
+            if primitives_file and primitives_file.strip():
+                fp = os.path.abspath(primitives_file.strip())
+                if not os.path.isfile(fp):
+                    return f"Failed: файл primitives_file не найден: {fp}"
+                with open(fp, encoding="utf-8") as f:
+                    raw_prims = f.read()
+            items = validate_draw_2d_args(raw_prims)
         except Exception as e:
             return f"Failed: {e}"
 
@@ -308,6 +333,76 @@ def register(mcp, srv):
                             ok = bool(obj.Update())
                             created.append({"i": idx, "type": t, "ref": int(obj.Reference), "ok": ok})
 
+                        elif t == "spline":
+                            pts = [[float(p[0]), float(p[1])] for p in (it.get("points") or [])]
+                            if len(pts) < 2:
+                                return f"Failed: spline (элемент {idx}) требует >= 2 точек."
+                            closed = bool(it.get("closed", False))
+                            bz = CastTo(dc.Beziers.Add(), "IBezier")
+                            bz.Closed = closed
+                            bz.Style = st
+                            n_p = len(pts)
+                            for j in range(n_p):
+                                x, y = pts[j]
+                                if closed:
+                                    px, py = pts[(j - 1) % n_p]
+                                    nx, ny = pts[(j + 1) % n_p]
+                                else:
+                                    px, py = pts[j - 1] if j > 0 else pts[j]
+                                    nx, ny = pts[j + 1] if j < n_p - 1 else pts[j]
+                                tx, ty = (nx - px) / 6.0, (ny - py) / 6.0
+                                bz.AddPoint(-1, x, y, x - tx, y - ty, x + tx, y + ty)
+                            ok = bool(bz.Update())
+                            created.append({"i": idx, "type": t, "ref": int(bz.Reference), "ok": ok})
+
+                        elif t == "leader":
+                            ldr = sym.Leaders.Add(20)  # ksDrLeader
+                            br = CastTo(ldr, "IBranchs")
+                            x0, y0 = float(it["x0"]), float(it["y0"])
+                            xt, yt = float(it["xt"]), float(it["yt"])
+                            br.X0, br.Y0 = x0, y0
+                            br.AddBranchByPoint(0, xt, yt)
+                            il = CastTo(ldr, "ILeader")
+                            il.ShelfDirection = -1 if (x0 - xt) < -1e-9 else 1
+                            il.TextOnShelf.Str = str(it["text"])
+                            if it.get("under"):
+                                il.TextUnderShelf.Str = str(it["under"])
+                            arr_spec = it.get("arrow", "arrow")
+                            CastTo(ldr, "IBaseLeader").ArrowType = (
+                                LEADER_ARROWS.get(str(arr_spec).lower(), 2)
+                                if isinstance(arr_spec, str) else int(arr_spec)
+                            )
+                            ok = bool(CastTo(ldr, "IDrawingObject").Update())
+                            created.append({"i": idx, "type": t, "ref": int(ldr.Reference), "ok": ok})
+
+                        elif t == "hatch":
+                            keep_b = bool(it.get("keep_boundary", False))
+                            if "circle" in it:
+                                c = it["circle"]
+                                bnd = dc.Circles.Add()
+                                bnd.Xc, bnd.Yc, bnd.Radius = float(c[0]), float(c[1]), float(c[2])
+                                bnd.Style = _style_id(it.get("boundary_style", 1))
+                                bnd.Update()
+                            else:
+                                pts = [[float(p[0]), float(p[1])] for p in (it.get("points") or [])]
+                                if len(pts) < 3:
+                                    return f"Failed: hatch (элемент {idx}) требует >= 3 точек контура."
+                                bnd = CastTo(dc.PolyLines2D.Add(), "IPolyLine2D")
+                                bnd.Closed = True
+                                bnd.Style = _style_id(it.get("boundary_style", 1))
+                                for px, py in pts:
+                                    bnd.AddPoint(-1, px, py)
+                                bnd.Update()
+                            h = dc.Hatches.Add()
+                            hp = CastTo(h, "IHatchParam")
+                            hp.Style = int(it.get("style", 0))
+                            hp.HatchAngle = float(it.get("angle", 45.0))
+                            hp.Step = float(it.get("step", 2.5))
+                            bo = CastTo(h, "IBoundariesObject")
+                            bo.AddBoundaries([bnd], not keep_b)
+                            ok = bool(h.Update())
+                            created.append({"i": idx, "type": t, "ref": int(h.Reference), "ok": ok})
+
                         elif t == "point":
                             ref = int(doc5.ksPoint(float(it["x"]), float(it["y"]), int(it.get("style", 0))))
                             created.append({"i": idx, "type": t, "ref": ref, "ok": ref != 0})
@@ -373,14 +468,27 @@ def register(mcp, srv):
                             ok = bool(dim.Update())
                             created.append({"i": idx, "type": t, "ref": int(dim.Reference), "ok": ok})
 
+                    if zoom_all:
+                        try:
+                            doc5.ksZoomPrevNextOrAll(2)
+                        except Exception:
+                            pass
+
                     ok_count = sum(1 for c in created if c.get("ok"))
-                    return json.dumps({
+                    out_payload = {
                         "document": doc7.PathName or doc7.Name,
                         "view": int(v.Number),
                         "created_ok": ok_count,
                         "total": len(created),
-                        "items": created,
-                    }, ensure_ascii=False)
+                    }
+                    if compact and len(created) > 20:
+                        failed_items = [c for c in created if not c.get("ok")]
+                        if failed_items:
+                            out_payload["failed_items"] = failed_items[:20]
+                        out_payload["compact"] = True
+                    else:
+                        out_payload["items"] = created
+                    return json.dumps(out_payload, ensure_ascii=False)
             except Exception as e:
                 return f"Failed: {srv.format_error(e)}"
 
@@ -403,7 +511,10 @@ def register(mcp, srv):
         - set_stamp:       {"sheet"?: 0, "cells": {"1": "Наименование", "2": "АБВГ.001", "3": "Сталь 45", "9": "ООО..."}}
         - get_tech_demand: прочитать технические требования чертежа
         - set_tech_demand: {"text": "1. Неуказанные предельные отклонения..."}
-        - export:          {"path": "C:\\...\\out.dxf" | ".dwg" | ".pdf"}"""
+        - get_sheet_format:{"sheet"?: 0} — формат и ориентация листа чертежа
+        - set_sheet_format:{"sheet"?: 0, "format": "A3"|"A4"|"A2"|"A1"|"A0"|3, "orientation"?: "landscape"|"portrait", "multiplicity"?: 1}
+        - zoom_all:        показать лист целиком в окне КОМПАС
+        - export:          {"path": "C:\\...\\out.dxf" | ".dwg" | ".pdf" | ".png" | ".jpg", "resolution"?: 200, "max_px"?: 1400}"""
         try:
             act, prm = validate_drawing_manage_args(action, params)
         except Exception as e:
@@ -661,12 +772,78 @@ def register(mcp, srv):
                                 "text": td.Text.Str or "",
                             }, ensure_ascii=False)
 
+                    if act in ("get_sheet_format", "set_sheet_format"):
+                        if doc7.DocumentType != 1:
+                            return "Failed: формат листа доступен только в чертеже (.cdw)."
+                        sheet_idx = int(prm.get("sheet", 0))
+                        ls = d2.LayoutSheets.Item(sheet_idx)
+                        fmt = ls.Format
+                        if act == "get_sheet_format":
+                            return json.dumps({
+                                "document": doc7.PathName or doc7.Name,
+                                "sheet": sheet_idx,
+                                "format": SHEET_FORMAT_NAMES.get(int(fmt.Format), str(fmt.Format)),
+                                "format_code": int(fmt.Format),
+                                "orientation": "portrait" if bool(fmt.VerticalOrientation) else "landscape",
+                                "multiplicity": int(getattr(fmt, "FormatMultiplicity", 1)),
+                            }, ensure_ascii=False)
+                        if "format" in prm:
+                            f_val = prm["format"]
+                            if isinstance(f_val, str):
+                                f_code = SHEET_FORMATS.get(f_val.strip().lower())
+                                if f_code is None:
+                                    return f"Failed: неизвестный формат {f_val!r} (используй A0..A5)."
+                            else:
+                                f_code = int(f_val)
+                            fmt.Format = f_code
+                        if "orientation" in prm:
+                            ori = str(prm["orientation"]).strip().lower()
+                            if ori in ("portrait", "vertical", "v", "вертикальная"):
+                                fmt.VerticalOrientation = True
+                            elif ori in ("landscape", "horizontal", "h", "горизонтальная"):
+                                fmt.VerticalOrientation = False
+                            else:
+                                return f"Failed: orientation должна быть landscape | portrait, получено {ori!r}."
+                        if "multiplicity" in prm:
+                            fmt.FormatMultiplicity = int(prm["multiplicity"])
+                        ls.Update()
+                        return json.dumps({
+                            "document": doc7.PathName or doc7.Name,
+                            "sheet": sheet_idx,
+                            "format": SHEET_FORMAT_NAMES.get(int(fmt.Format), str(fmt.Format)),
+                            "format_code": int(fmt.Format),
+                            "orientation": "portrait" if bool(fmt.VerticalOrientation) else "landscape",
+                            "multiplicity": int(getattr(fmt, "FormatMultiplicity", 1)),
+                            "ok": True,
+                        }, ensure_ascii=False)
+
+                    if act == "zoom_all":
+                        doc5.ksZoomPrevNextOrAll(2)
+                        return json.dumps({"document": doc7.PathName or doc7.Name, "zoomed": True}, ensure_ascii=False)
+
                     if act == "export":
                         raw_path = str(prm.get("path", "")).strip()
                         if not raw_path:
-                            return "Failed: укажи path для экспорта (.dxf / .dwg / .pdf)."
+                            return "Failed: укажи path для экспорта (.dxf / .dwg / .pdf / .png / .jpg)."
                         out_path = os.path.abspath(raw_path)
                         ext = os.path.splitext(out_path)[1].lower()
+                        if ext in (".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"):
+                            res_str = srv._unwrapped("kompas_export_raster")(
+                                path=out_path,
+                                fit=bool(prm.get("fit", True)),
+                                resolution=int(prm.get("resolution", 200)),
+                                max_px=int(prm.get("max_px", 1400)),
+                                document=document,
+                            )
+                            ok_r = not res_str.startswith("Failed") and os.path.isfile(out_path)
+                            return json.dumps({
+                                "document": doc7.PathName or doc7.Name,
+                                "path": out_path,
+                                "exists": os.path.isfile(out_path),
+                                "size_bytes": os.path.getsize(out_path) if os.path.isfile(out_path) else 0,
+                                "ok": ok_r,
+                                "detail": res_str,
+                            }, ensure_ascii=False)
                         if ext in (".dxf", ".dwg", ".pdf"):
                             ok = export_2d_silent(app7, doc7, out_path, doc5=doc5)
                             return json.dumps({
@@ -676,7 +853,7 @@ def register(mcp, srv):
                                 "size_bytes": os.path.getsize(out_path) if os.path.isfile(out_path) else 0,
                                 "ok": ok,
                             }, ensure_ascii=False)
-                        return f"Failed: неподдерживаемое расширение {ext!r} (используй .dxf, .dwg или .pdf)."
+                        return f"Failed: неподдерживаемое расширение {ext!r} (используй .dxf, .dwg, .pdf, .png или .jpg)."
             except Exception as e:
                 return f"Failed: {srv.format_error(e)}"
 

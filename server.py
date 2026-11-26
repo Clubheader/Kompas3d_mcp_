@@ -28,7 +28,28 @@ from win32com.client import Dispatch, GetActiveObject
 
 from mcp.server.fastmcp import FastMCP
 
-mcp = FastMCP("kompas3d")
+_MCP_INSTRUCTIONS = """KOMPAS-3D v23 MCP Server (COM API5 + API7, Windows local).
+
+General rules:
+- Never parallelize KOMPAS COM calls — run mutations serially or group them with `kompas_batch`.
+- Check state first with `kompas_status` (does not launch KOMPAS; use `kompas_launch` to start it).
+- Verify geometry numerically (`kompas_measure`, `kompas_topology`, `kompas_part_tree`, `kompas_snapshot`) and visually (`kompas_export_raster` or `kompas_screenshot`).
+
+2D Drawings & Fragments (.cdw / .frw):
+- Create document: `kompas_create_document("drawing")` or `"fragment"`.
+- Sheet setup & management: `kompas_drawing_manage` supports `set_sheet_format` (A4/A3/A2/A1/A0, landscape/portrait), `create_view`, `create_std_views`, `edit_view`, `set_active_view`, `list_views`, `create_layer`, `set_stamp`, `get_stamp`, `set_tech_demand`, `zoom_all`, `export` (.dxf/.dwg/.pdf/.png/.jpg).
+- Direct drafting: `kompas_draw_2d` accepts a JSON list (or `primitives_file` path) of: `line`, `circle`, `arc`, `arc_3pt`, `rectangle`, `polyline`, `polygon`, `ellipse`, `spline`, `point`, `text`, `leader`, `hatch`, `linear_dim`, `diam_dim`, `rad_dim`, `angle_dim`. Pass `compact=True` (default) for large drawings and `zoom_all=True` to frame the sheet.
+- Fast crisp PNG preview of ANY 2D or 3D document: use `kompas_export_raster(path=..., max_px=1400)` (~200 ms for 2D, no dialogs, works even if KOMPAS is minimized).
+- Saving freeform/schematic `.cdw` drawings without full ESKD lint gate: pass `force=True` to `kompas_save_document(path, force=True)`.
+- For full associative ESKD detail drawings from a 3D `.m3d` part, use `kompas_model_summary` + `kompas_build_drawing`.
+
+3D Parts & Assemblies (.m3d / .a3d):
+- Parts: `kompas_shape` (base/boss/cut/revolve), `kompas_topology` (bodies/faces/edges with coordinates), `kompas_part_tree`, `kompas_manage_feature` (suppress/unsuppress/rename/delete), `kompas_aux_geometry`, `kompas_hole` (simple/counterbore/countersunk/counterdrill/conic), `kompas_feature` (chamfer/fillet/thread), `kompas_shell`, `kompas_pattern` (linear/grid/circular/mirror), `kompas_advanced_op` (revolve_boss/cut, sweep, loft, rib, draft, helix, boolean), `kompas_sheet_metal`, `kompas_variables`, `kompas_part_props`.
+- Assemblies: `kompas_insert`, `kompas_move`, `kompas_mate`, `kompas_assembly_ops` (delete/replace/set_fixed/set_visibility/measure_gap/check_links), `kompas_interference`, `kompas_audit_fasteners`, `kompas_bom`, `kompas_specification`.
+- Offline SDK lookup: `kompas_sdk_search(query)` searches local KOMPAS SDK help without COM.
+- Escape hatches: `kompas_api` (validated COM gateway) and `kompas_run_script` (last resort)."""
+
+mcp = FastMCP("kompas3d", instructions=_MCP_INSTRUCTIONS)
 
 LOG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs", "calls.jsonl")
 
@@ -911,19 +932,24 @@ def _kompas_windows():
         return 0, 0
     view = [0]
 
-    def find(h):
-        def cb2(c, _):
-            if view[0]:
-                return
+    # Win32 EnumChildWindows ALREADY enumerates all descendants recursively;
+    # recursing inside the callback caused O(2^d) hangs (~180 s) on 2D drawings
+    # where no D3View child exists.
+    def cb2(c, _):
+        if view[0]:
+            return False
+        try:
             if win32gui.GetClassName(c) == "D3View" and win32gui.IsWindowVisible(c):
                 view[0] = c
-                return
-            find(c)
-        try:
-            win32gui.EnumChildWindows(h, cb2, None)
+                return False
         except Exception:
             pass
-    find(shell)
+        return True
+
+    try:
+        win32gui.EnumChildWindows(shell, cb2, None)
+    except Exception:
+        pass
     return shell, (view[0] or shell)
 
 
@@ -1308,68 +1334,134 @@ def _confirm_raster_dialog(stop, timeout=120.0):
 
 @mcp.tool()
 def kompas_export_raster(path: str, view: str = "current", fit: bool = True,
-                         scale: float = 3.0, resolution: int = 300) -> str:
-    """Export the active 3D document to a clean raster (PNG/JPG/BMP) via
-    KOMPAS SaveAs: white background, no panels, ~3000 px on the long side.
-    Confirms the KOMPAS export-settings dialog automatically, so the call
-    does not wait for a click. Use this instead of kompas_view for images
-    that go into reports and presentations.
+                         scale: float = 3.0, resolution: int = 300,
+                         max_px: int = 0, document: str = "") -> str:
+    """Export the active 3D OR 2D document (.m3d/.a3d/.cdw/.frw) to a clean raster
+    (PNG/JPG/BMP) with white background and no UI panels.
+    - For 2D drawings/fragments: uses native ksDocument2D.SaveAsToRasterFormat
+      (~200 ms, zero modal dialogs, works even if KOMPAS is minimized).
+    - For 3D models: sets projection, fits view, confirms KOMPAS export dialog.
 
     path       - output file with .png/.jpg/.bmp extension (absolute).
-    view       - iso, dim, front, back, top, bottom, left, right, current.
+    view       - 3D only: iso, dim, front, back, top, bottom, left, right, current.
     fit        - zoom-to-fit before export.
-    scale      - KOMPAS raster scale (3.0 => ~3 px per screen px).
-    resolution - dpi passed to KOMPAS (300).
+    scale      - KOMPAS raster scale (default 3.0 for 3D; for 2D scale=1.0 @ resolution dpi).
+    resolution - dpi passed to KOMPAS (default 300; for 2D previews 150-200 is plenty).
+    max_px     - optional max long-side pixels to downscale PNG/JPG after export (0 = keep full).
+    document   - optional path or part of name to activate before export.
     """
     import threading
     path = os.path.abspath(path)
-    v = view.strip().lower()
-    if v not in VIEW_ALIASES:
-        return (f"Failed: unknown view '{view}'. "
-                f"Use: {', '.join(sorted(k for k in VIEW_ALIASES if k.isascii()))}")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    ext = os.path.splitext(path)[1].lower()
+    fmt_map = {".bmp": 0, ".gif": 1, ".jpg": 2, ".jpeg": 2, ".png": 3, ".tif": 4, ".tiff": 4}
+    if ext not in fmt_map:
+        return f"Failed: unsupported raster extension {ext!r}. Use .png, .jpg, .bmp or .tif."
     with com_context():
         try:
             kompas, app7 = get_typed_api()
-            doc7, d3 = _active_3d(kompas, app7)
-            doc5 = kompas.ActiveDocument3D()
-            proj = VIEW_ALIASES[v]
-            if proj:
-                p = doc5.GetViewProjectionCollection().GetByName(proj, True, True)
-                if p is not None:
-                    p.SetCurrent()
-            if fit:
-                doc5.ZoomPrevNextOrAll(2)
-            rp = doc5.RasterFormatParam()
-            rp.Init()
-            rp.extScale = float(scale)
-            rp.extResolution = int(resolution)
-            stop = threading.Event()
-            result = {}
+            with _active_guard(app7):
+                err = _activate(app7, document)
+                if err:
+                    return err
+                doc7 = app7.ActiveDocument
+                if doc7 is None:
+                    return "Failed: no active document."
 
-            def watch():
-                result["dialog"] = _confirm_raster_dialog(stop)
-            th = threading.Thread(target=watch, daemon=True)
-            th.start()
-            t0 = time.time()
-            try:
-                ok = doc5.SaveAs(path)
-            finally:
-                stop.set()
-                th.join(2)
-            dt = time.time() - t0
-            if not ok or not os.path.exists(path):
-                return f"Failed: SaveAs returned {ok}; {result.get('dialog', '')}"
-            size = os.path.getsize(path)
-            dims = ""
-            try:
-                from PIL import Image
-                with Image.open(path) as im:
-                    dims = f"{im.width}x{im.height}, "
-            except Exception:
-                pass
-            return (f"Document: {doc7.PathName or doc7.Name}\n"
-                    f"Saved: {path} ({dims}{size} bytes) in {dt:.1f} s\n"
-                    f"View: {v} | {result.get('dialog', 'watcher did not report')}")
+                # Fast dialog-free native raster export for 2D drawings / fragments
+                if doc7.DocumentType in (1, 2):
+                    t0 = time.time()
+                    doc5 = kompas.ActiveDocument2D()
+                    if fit:
+                        try:
+                            doc5.ksZoomPrevNextOrAll(2)
+                        except Exception:
+                            pass
+                    rp = doc5.RasterFormatParam()
+                    rp.Init()
+                    rp.format = fmt_map[ext]
+                    rp.colorBPP = 24
+                    rp.colorType = 3  # color
+                    rp.extResolution = int(resolution)
+                    rp.extScale = 1.0 if scale == 3.0 else float(scale)
+                    rp.greyScale = False
+                    rp.onlyThinLine = False
+                    rp.rangeIndex = 0
+                    prev_hide = getattr(app7, "HideMessage", 0)
+                    try:
+                        app7.HideMessage = 1
+                        ok = bool(doc5.SaveAsToRasterFormat(path, rp))
+                    finally:
+                        try:
+                            app7.HideMessage = prev_hide
+                        except Exception:
+                            pass
+                    dt = time.time() - t0
+                    if not ok or not os.path.exists(path):
+                        return f"Failed: 2D SaveAsToRasterFormat returned {ok}."
+                    dims = ""
+                    try:
+                        from PIL import Image
+                        with Image.open(path) as im:
+                            if max_px and max_px > 0 and max(im.width, im.height) > max_px:
+                                im.thumbnail((int(max_px), int(max_px)))
+                                im.save(path)
+                            dims = f"{im.width}x{im.height}, "
+                    except Exception:
+                        pass
+                    size = os.path.getsize(path)
+                    return (f"Document: {doc7.PathName or doc7.Name}\n"
+                            f"Saved: {path} ({dims}{size} bytes) in {dt:.2f} s\n"
+                            f"Mode: 2D native raster (no dialogs)")
+
+                # 3D part / assembly
+                v = view.strip().lower()
+                if v not in VIEW_ALIASES:
+                    return (f"Failed: unknown view '{view}'. "
+                            f"Use: {', '.join(sorted(k for k in VIEW_ALIASES if k.isascii()))}")
+                doc7, d3 = _active_3d(kompas, app7)
+                doc5 = kompas.ActiveDocument3D()
+                proj = VIEW_ALIASES[v]
+                if proj:
+                    p = doc5.GetViewProjectionCollection().GetByName(proj, True, True)
+                    if p is not None:
+                        p.SetCurrent()
+                if fit:
+                    doc5.ZoomPrevNextOrAll(2)
+                rp = doc5.RasterFormatParam()
+                rp.Init()
+                rp.extScale = float(scale)
+                rp.extResolution = int(resolution)
+                stop = threading.Event()
+                result = {}
+
+                def watch():
+                    result["dialog"] = _confirm_raster_dialog(stop)
+                th = threading.Thread(target=watch, daemon=True)
+                th.start()
+                t0 = time.time()
+                try:
+                    ok = doc5.SaveAs(path)
+                finally:
+                    stop.set()
+                    th.join(2)
+                dt = time.time() - t0
+                if not ok or not os.path.exists(path):
+                    return f"Failed: SaveAs returned {ok}; {result.get('dialog', '')}"
+                dims = ""
+                try:
+                    from PIL import Image
+                    with Image.open(path) as im:
+                        if max_px and max_px > 0 and max(im.width, im.height) > max_px:
+                            im.thumbnail((int(max_px), int(max_px)))
+                            im.save(path)
+                        dims = f"{im.width}x{im.height}, "
+                except Exception:
+                    pass
+                size = os.path.getsize(path)
+                return (f"Document: {doc7.PathName or doc7.Name}\n"
+                        f"Saved: {path} ({dims}{size} bytes) in {dt:.1f} s\n"
+                        f"View: {v} | {result.get('dialog', 'watcher did not report')}")
         except Exception as e:
             return f"Failed to export raster. {format_error(e)}"
 

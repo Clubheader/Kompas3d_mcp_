@@ -106,8 +106,15 @@ def test_validate_mate_and_assembly_ops():
 
 
 def test_validate_draw_2d_and_manage():
-    items = ext_draw2d.validate_draw_2d_args('[{"type":"line","x1":0,"y1":0,"x2":10,"y2":10},{"type":"circle","xc":5,"yc":5,"r":3}]')
-    assert len(items) == 2
+    items = ext_draw2d.validate_draw_2d_args(json.dumps([
+        {"type": "line", "x1": 0, "y1": 0, "x2": 10, "y2": 10},
+        {"type": "circle", "xc": 5, "yc": 5, "r": 3},
+        {"type": "leader", "x0": 20, "y0": 20, "xt": 10, "yt": 10, "text": "1"},
+        {"type": "hatch", "points": [[0, 0], [10, 0], [10, 10]]},
+        {"type": "hatch", "circle": [5, 5, 3]},
+        {"type": "spline", "points": [[0, 0], [5, 5], [10, 0]]},
+    ]))
+    assert len(items) == 6
     items2 = ext_draw2d.validate_draw_2d_args('{"type":"rectangle","x":0,"y":0,"w":20,"h":10}')
     assert len(items2) == 1
     with pytest.raises(ValueError):
@@ -115,12 +122,21 @@ def test_validate_draw_2d_and_manage():
     with pytest.raises(ValueError):
         ext_draw2d.validate_draw_2d_args('[{"type":"line","x1":0}]')
     with pytest.raises(ValueError):
+        ext_draw2d.validate_draw_2d_args('[{"type":"hatch"}]')
+    with pytest.raises(ValueError):
+        ext_draw2d.validate_draw_2d_args('[{"type":"leader","x0":0,"y0":0}]')
+    with pytest.raises(ValueError):
         ext_draw2d.validate_draw_2d_args('[]')
 
-    act, prm = ext_draw2d.validate_drawing_manage_args("set_stamp", '{"cells":{"1":"Деталь"}}')
-    assert act == "set_stamp"
+    for act_name in ("set_stamp", "get_sheet_format", "set_sheet_format", "zoom_all"):
+        act, _ = ext_draw2d.validate_drawing_manage_args(act_name, '{}')
+        assert act == act_name
     with pytest.raises(ValueError):
         ext_draw2d.validate_drawing_manage_args("bad_action", "{}")
+
+
+def test_mcp_instructions_present():
+    assert server.mcp.instructions and "kompas_export_raster" in server.mcp.instructions
 
 
 def test_validate_sheet_metal_and_spec():
