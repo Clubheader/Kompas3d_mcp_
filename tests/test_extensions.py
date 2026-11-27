@@ -128,15 +128,106 @@ def test_validate_draw_2d_and_manage():
     with pytest.raises(ValueError):
         ext_draw2d.validate_draw_2d_args('[]')
 
-    for act_name in ("set_stamp", "get_sheet_format", "set_sheet_format", "zoom_all"):
+    for act_name in ("set_stamp", "get_sheet_format", "set_sheet_format", "zoom_all", "clear_view"):
         act, _ = ext_draw2d.validate_drawing_manage_args(act_name, '{}')
         assert act == act_name
     with pytest.raises(ValueError):
         ext_draw2d.validate_drawing_manage_args("bad_action", "{}")
 
 
+def test_greek_font_detection_and_text_style(monkeypatch):
+    assert ext_draw2d._has_greek("ω1 = 1500 об/мин")
+    assert ext_draw2d._has_greek("ΔΦ")
+    assert not ext_draw2d._has_greek("Вал Ø20 ±0.05")
+    assert not ext_draw2d._has_greek("Motor M1")
+
+    assert ext_draw2d._resolve_text_font("α + β") == "Times New Roman"
+    assert ext_draw2d._resolve_text_font("α + β", font="Arial") == "Arial"
+    assert ext_draw2d._resolve_text_font("α + β", font="   ") == "Times New Roman"
+    assert ext_draw2d._resolve_text_font("ГОСТ 2.304") is None
+    assert ext_draw2d._resolve_text_font("ГОСТ 2.304", font="Arial") == "Arial"
+
+    class DummyItem:
+        def __init__(self):
+            self.Height = None
+            self.FontName = None
+            self.Italic = None
+            self.Bold = None
+            self.updated = False
+
+        def Update(self):
+            self.updated = True
+
+    class DummyLine:
+        def __init__(self, items):
+            self._items = items
+            self.Count = len(items)
+
+        def TextItem(self, i):
+            return self._items[i]
+
+    class DummyText:
+        def __init__(self, lines):
+            self._lines = lines
+            self.Count = len(lines)
+
+        def TextLine(self, i):
+            return self._lines[i]
+
+    monkeypatch.setattr(ext_draw2d, "CastTo", lambda obj, iface: obj)
+
+    # Plain ASCII with no overrides -> untouched (zero unnecessary updates)
+    it0 = DummyItem()
+    ext_draw2d._apply_text_style(DummyText([DummyLine([it0])]), "Plain 123")
+    assert not it0.updated and it0.FontName is None
+
+    # Greek auto-switches to Times New Roman + applies height/italic/bold
+    it1 = DummyItem()
+    ext_draw2d._apply_text_style(
+        DummyText([DummyLine([it1])]), "ω = 2πn", height=4.5, italic=True, bold=True
+    )
+    assert it1.updated
+    assert it1.FontName == "Times New Roman"
+    assert it1.Height == 4.5
+    assert it1.Italic is True
+    assert it1.Bold is True
+
+
+def test_collect_view_objects_filter(monkeypatch):
+    class DummyObj:
+        def __init__(self, ref, layer, obj_type=1):
+            self.Reference = ref
+            self.LayerNumber = layer
+            self.DrawingObjectType = obj_type
+
+    class DummyContainer:
+        def __init__(self, objs):
+            self._objs = objs
+
+        def Objects(self, _type):
+            return self._objs
+
+    sys_obj = DummyObj(99, 0, obj_type=89)
+    o1, o2, o3 = DummyObj(101, 0), DummyObj(102, 1), DummyObj(103, 0)
+    cont = DummyContainer([sys_obj, o1, o2, o3])
+    monkeypatch.setattr(ext_draw2d, "CastTo", lambda v, iface: cont)
+
+    all_objs = ext_draw2d._collect_view_objects(object(), layer=-1)
+    assert [o.Reference for o in all_objs] == [99, 101, 102, 103]
+
+    user_objs = ext_draw2d._collect_view_objects(object(), layer=-1, exclude_system=True)
+    assert [o.Reference for o in user_objs] == [101, 102, 103]
+
+    layer0 = ext_draw2d._collect_view_objects(object(), layer=0, exclude_system=True)
+    assert [o.Reference for o in layer0] == [101, 103]
+
+    layer1 = ext_draw2d._collect_view_objects(object(), layer=1, exclude_system=True)
+    assert [o.Reference for o in layer1] == [102]
+
+
 def test_mcp_instructions_present():
     assert server.mcp.instructions and "kompas_export_raster" in server.mcp.instructions
+    assert "clear_view" in server.mcp.instructions
 
 
 def test_validate_sheet_metal_and_spec():

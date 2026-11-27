@@ -37,8 +37,8 @@ General rules:
 
 2D Drawings & Fragments (.cdw / .frw):
 - Create document: `kompas_create_document("drawing")` or `"fragment"`.
-- Sheet setup & management: `kompas_drawing_manage` supports `set_sheet_format` (A4/A3/A2/A1/A0, landscape/portrait), `create_view`, `create_std_views`, `edit_view`, `set_active_view`, `list_views`, `create_layer`, `set_stamp`, `get_stamp`, `set_tech_demand`, `zoom_all`, `export` (.dxf/.dwg/.pdf/.png/.jpg).
-- Direct drafting: `kompas_draw_2d` accepts a JSON list (or `primitives_file` path) of: `line`, `circle`, `arc`, `arc_3pt`, `rectangle`, `polyline`, `polygon`, `ellipse`, `spline`, `point`, `text`, `leader`, `hatch`, `linear_dim`, `diam_dim`, `rad_dim`, `angle_dim`. Pass `compact=True` (default) for large drawings and `zoom_all=True` to frame the sheet.
+- Sheet setup & management: `kompas_drawing_manage` supports `set_sheet_format` (A4/A3/A2/A1/A0, landscape/portrait), `create_view`, `create_std_views`, `edit_view`, `set_active_view`, `list_views`, `clear_view` (fast batch clear of a view/layer), `create_layer`, `set_stamp`, `get_stamp`, `set_tech_demand`, `zoom_all`, `export` (.dxf/.dwg/.pdf/.png/.jpg).
+- Direct drafting: `kompas_draw_2d` accepts a JSON list (or `primitives_file` path) of: `line`, `circle`, `arc`, `arc_3pt`, `rectangle`, `polyline`, `polygon`, `ellipse`, `spline`, `point`, `text` (supports `font`/`italic`/`bold`, auto-switches to Times New Roman for Greek letters), `leader`, `hatch`, `linear_dim`, `diam_dim`, `rad_dim`, `angle_dim`. Pass `compact=True` (default) for large drawings and `zoom_all=True` to frame the sheet.
 - Fast crisp PNG preview of ANY 2D or 3D document: use `kompas_export_raster(path=..., max_px=1400)` (~200 ms for 2D, no dialogs, works even if KOMPAS is minimized).
 - Saving freeform/schematic `.cdw` drawings without full ESKD lint gate: pass `force=True` to `kompas_save_document(path, force=True)`.
 - For full associative ESKD detail drawings from a 3D `.m3d` part, use `kompas_model_summary` + `kompas_build_drawing`.
@@ -1335,7 +1335,7 @@ def _confirm_raster_dialog(stop, timeout=120.0):
 @mcp.tool()
 def kompas_export_raster(path: str, view: str = "current", fit: bool = True,
                          scale: float = 3.0, resolution: int = 300,
-                         max_px: int = 0, document: str = "") -> str:
+                         max_px: int = 0, page: int = 0, document: str = "") -> str:
     """Export the active 3D OR 2D document (.m3d/.a3d/.cdw/.frw) to a clean raster
     (PNG/JPG/BMP) with white background and no UI panels.
     - For 2D drawings/fragments: uses native ksDocument2D.SaveAsToRasterFormat
@@ -1348,6 +1348,7 @@ def kompas_export_raster(path: str, view: str = "current", fit: bool = True,
     scale      - KOMPAS raster scale (default 3.0 for 3D; for 2D scale=1.0 @ resolution dpi).
     resolution - dpi passed to KOMPAS (default 300; for 2D previews 150-200 is plenty).
     max_px     - optional max long-side pixels to downscale PNG/JPG after export (0 = keep full).
+    page       - 2D only: 1-based sheet number to export on multi-sheet drawings (0 = sheet 1).
     document   - optional path or part of name to activate before export.
     """
     import threading
@@ -1386,6 +1387,16 @@ def kompas_export_raster(path: str, view: str = "current", fit: bool = True,
                     rp.extScale = 1.0 if scale == 3.0 else float(scale)
                     rp.greyScale = False
                     rp.onlyThinLine = False
+                    rp.multiPageOutput = False
+                    if page and int(page) > 0:
+                        rp.pages = str(int(page))
+                    elif doc7.DocumentType == 1:
+                        try:
+                            d2_ls = win32com.client.CastTo(doc7, "IKompasDocument2D")
+                            if d2_ls.LayoutSheets.Count > 1:
+                                rp.pages = "1"
+                        except Exception:
+                            pass
                     rp.rangeIndex = 0
                     prev_hide = getattr(app7, "HideMessage", 0)
                     try:

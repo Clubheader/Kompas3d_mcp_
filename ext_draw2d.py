@@ -89,6 +89,7 @@ SHEET_FORMAT_NAMES = {v: k.upper() for k, v in SHEET_FORMATS.items()}
 
 DRAWING_MANAGE_ACTIONS = (
     "list_views", "create_view", "create_std_views", "edit_view", "set_active_view", "rebuild_views",
+    "clear_view",
     "list_layers", "create_layer", "set_active_layer",
     "list_objects", "delete_object",
     "get_stamp", "set_stamp",
@@ -96,6 +97,78 @@ DRAWING_MANAGE_ACTIONS = (
     "get_sheet_format", "set_sheet_format", "zoom_all",
     "export",
 )
+
+
+def _has_greek(text: str) -> bool:
+    """True if text contains Greek Unicode characters (GOST type A lacks Greek glyphs)."""
+    return any(("\u0370" <= ch <= "\u03ff") or ("\u1f00" <= ch <= "\u1fff") for ch in text)
+
+
+def _resolve_text_font(text: str, font=None) -> str | None:
+    """Return explicit font name if provided, else 'Times New Roman' when Greek glyphs appear."""
+    if font is not None and str(font).strip():
+        return str(font).strip()
+    if _has_greek(text):
+        return "Times New Roman"
+    return None
+
+
+def _apply_text_style(itxt, text_str: str, height=None, font=None, italic=None, bold=None) -> None:
+    """Apply optional height/font/italic/bold to all TextItems of an IText object."""
+    resolved_font = _resolve_text_font(text_str, font)
+    if height is None and resolved_font is None and italic is None and bold is None:
+        return
+    try:
+        for li in range(itxt.Count):
+            ln = itxt.TextLine(li)
+            for ii in range(ln.Count):
+                item = ln.TextItem(ii)
+                tf = CastTo(item, "ITextFont")
+                if height is not None:
+                    tf.Height = float(height)
+                if resolved_font is not None:
+                    tf.FontName = resolved_font
+                if italic is not None:
+                    tf.Italic = bool(italic)
+                if bold is not None:
+                    tf.Bold = bool(bold)
+                item.Update()
+    except Exception:
+        pass
+
+
+_SYSTEM_VIEW_OBJ_TYPES = frozenset({89})  # KOMPAS internal view CS/system marker
+
+
+def _collect_view_objects(v, layer: int = -1, exclude_system: bool = False) -> list:
+    """Collect 2D objects from a view's IDrawingContainer (includes lines, circles, texts, leaders, dims).
+    Avoids per-object COM round-trips when layer < 0 and exclude_system is False."""
+    try:
+        dc = CastTo(v, "IDrawingContainer")
+        raw = dc.Objects(0)
+    except Exception:
+        return []
+    if raw is None:
+        return []
+    seq = list(raw) if isinstance(raw, (list, tuple)) else [raw]
+    if layer < 0 and not exclude_system:
+        return seq
+    result = []
+    for o in seq:
+        if exclude_system:
+            try:
+                if int(getattr(o, "DrawingObjectType", 0)) in _SYSTEM_VIEW_OBJ_TYPES:
+                    continue
+            except Exception:
+                pass
+        if layer >= 0:
+            try:
+                if int(getattr(o, "LayerNumber", -1)) != layer:
+                    continue
+            except Exception:
+                continue
+        result.append(o)
+    return result
 
 
 def _style_id(val, default=1) -> int:
@@ -204,8 +277,9 @@ def register(mcp, srv):
           - {"type":"ellipse", "xc":0,"yc":0,"a":30,"b":15,"angle"?:0,"style"?:1}
           - {"type":"spline", "points":[[0,0],[20,15],[40,0]],"closed"?:false,"style"?:1}
           - {"type":"point", "x":10,"y":20,"style"?:0}
-          - {"type":"text", "x":10,"y":10,"text":"Надпись","height"?:5.0,"angle"?:0}
-          - {"type":"leader", "x0":120,"y0":90,"xt":100,"yt":70,"text":"1","under"?:"...","arrow"?:"arrow"|"dot"|"none"}
+          - {"type":"text", "x":10,"y":10,"text":"Надпись","height"?:5.0,"angle"?:0,"font"?:"Times New Roman","italic"?:false,"bold"?:false}
+            (при наличии греческих букв α, β, ω, Ω… шрифт автоматически переключается на Times New Roman, если font не задан)
+          - {"type":"leader", "x0":120,"y0":90,"xt":100,"yt":70,"text":"1","under"?:"...","arrow"?:"arrow"|"dot"|"none","font"?:...,"italic"?:...}
           - {"type":"hatch", "points":[[0,0],[40,0],[40,20],[0,20]]|"circle":[50,50,15],"angle"?:45,"step"?:2.5,"style"?:0,"keep_boundary"?:false}
           - {"type":"linear_dim", "x1":0,"y1":0,"x2":100,"y2":0,"x3"?:50,"y3"?:-15,"orientation"?:0}
           - {"type":"diam_dim", "xc":50,"yc":50,"r":20,"angle"?:45}
@@ -253,20 +327,17 @@ def register(mcp, srv):
                         st = _style_id(it.get("style", 1))
 
                         if t == "line":
-                            obj = dc.LineSegments.Add()
-                            obj.X1, obj.Y1 = float(it["x1"]), float(it["y1"])
-                            obj.X2, obj.Y2 = float(it["x2"]), float(it["y2"])
-                            obj.Style = st
-                            ok = bool(obj.Update())
-                            created.append({"i": idx, "type": t, "ref": int(obj.Reference), "ok": ok})
+                            ref = int(doc5.ksLineSeg(
+                                float(it["x1"]), float(it["y1"]),
+                                float(it["x2"]), float(it["y2"]), st,
+                            ))
+                            created.append({"i": idx, "type": t, "ref": ref, "ok": ref != 0})
 
                         elif t == "circle":
-                            obj = dc.Circles.Add()
-                            obj.Xc, obj.Yc = float(it["xc"]), float(it["yc"])
-                            obj.Radius = float(it["r"])
-                            obj.Style = st
-                            ok = bool(obj.Update())
-                            created.append({"i": idx, "type": t, "ref": int(obj.Reference), "ok": ok})
+                            ref = int(doc5.ksCircle(
+                                float(it["xc"]), float(it["yc"]), float(it["r"]), st,
+                            ))
+                            created.append({"i": idx, "type": t, "ref": ref, "ok": ref != 0})
 
                         elif t == "arc":
                             ref = int(doc5.ksArcByAngle(
@@ -364,9 +435,25 @@ def register(mcp, srv):
                             br.AddBranchByPoint(0, xt, yt)
                             il = CastTo(ldr, "ILeader")
                             il.ShelfDirection = -1 if (x0 - xt) < -1e-9 else 1
-                            il.TextOnShelf.Str = str(it["text"])
+                            t_on = str(it["text"])
+                            il.TextOnShelf.Str = t_on
+                            _apply_text_style(
+                                il.TextOnShelf, t_on,
+                                height=it.get("height"),
+                                font=it.get("font"),
+                                italic=it.get("italic"),
+                                bold=it.get("bold"),
+                            )
                             if it.get("under"):
-                                il.TextUnderShelf.Str = str(it["under"])
+                                t_un = str(it["under"])
+                                il.TextUnderShelf.Str = t_un
+                                _apply_text_style(
+                                    il.TextUnderShelf, t_un,
+                                    height=it.get("height"),
+                                    font=it.get("font"),
+                                    italic=it.get("italic"),
+                                    bold=it.get("bold"),
+                                )
                             arr_spec = it.get("arrow", "arrow")
                             CastTo(ldr, "IBaseLeader").ArrowType = (
                                 LEADER_ARROWS.get(str(arr_spec).lower(), 2)
@@ -412,18 +499,15 @@ def register(mcp, srv):
                             txt_obj.X, txt_obj.Y = float(it["x"]), float(it["y"])
                             txt_obj.Angle = float(it.get("angle", 0.0))
                             itxt = CastTo(txt_obj, "IText")
-                            itxt.Str = str(it.get("text", ""))
-                            if "height" in it:
-                                try:
-                                    h_val = float(it["height"])
-                                    for li in range(itxt.Count):
-                                        ln = itxt.TextLine(li)
-                                        for ii in range(ln.Count):
-                                            item = ln.TextItem(ii)
-                                            CastTo(item, "ITextFont").Height = h_val
-                                            item.Update()
-                                except Exception:
-                                    pass
+                            txt_str = str(it.get("text", ""))
+                            itxt.Str = txt_str
+                            _apply_text_style(
+                                itxt, txt_str,
+                                height=it.get("height"),
+                                font=it.get("font"),
+                                italic=it.get("italic"),
+                                bold=it.get("bold"),
+                            )
                             ok = bool(txt_obj.Update())
                             created.append({"i": idx, "type": t, "ref": int(txt_obj.Reference), "ok": ok})
 
@@ -502,6 +586,7 @@ def register(mcp, srv):
         - edit_view:       {"view": 1, "scale"?: 0.5, "x"?: 120, "y"?: 150, "name"?: "..."}
         - set_active_view: {"view": 0}
         - rebuild_views:   перестроить ассоциативные виды чертежа после изменения 3D-модели
+        - clear_view:      {"view"?: -1, "layer"?: -1} — быстро очистить все объекты вида (или одного слоя) за один вызов
         - list_layers:     {"view"?: -1} — список слоёв вида
         - create_layer:    {"view"?: -1, "number": 1, "name"?: "Размеры", "color"?: 0}
         - set_active_layer:{"view"?: -1, "number": 0}
@@ -632,6 +717,64 @@ def register(mcp, srv):
                         d21.RebuildDocument()
                         return json.dumps({"document": doc7.PathName or doc7.Name, "rebuilt": True}, ensure_ascii=False)
 
+                    if act == "clear_view":
+                        v = _get_view(d2, int(prm.get("view", -1)))
+                        layer_flt = int(prm.get("layer", -1))
+                        # Fast path (~7 ms for 600+ objects): when clearing whole view and no
+                        # other view holds user geometry, use single-call API5 ksSelectGroup + ksDeleteObj(0).
+                        other_has_objs = False
+                        if layer_flt < 0 and views.Count > 1:
+                            for i in range(views.Count):
+                                ov = CastTo(views.View(i), "IView")
+                                if int(ov.Number) != int(v.Number) and int(ov.ObjectCount) > 1:
+                                    other_has_objs = True
+                                    break
+                        if layer_flt < 0 and not other_has_objs:
+                            before_cnt = max(0, int(v.ObjectCount) - 1)
+                            if before_cnt > 0:
+                                doc5.ksClearGroup(0, False)
+                                doc5.ksSelectGroup(0, 3, -1e6, -1e6, 1e6, 1e6)
+                                doc5.ksDeleteObj(0)
+                                doc5.ksClearGroup(0, False)
+                            after_cnt = max(0, int(v.ObjectCount) - 1)
+                            return json.dumps({
+                                "document": doc7.PathName or doc7.Name,
+                                "view": int(v.Number),
+                                "layer": layer_flt,
+                                "before": before_cnt,
+                                "after": after_cnt,
+                                "deleted": max(0, before_cnt - after_cnt),
+                                "fast_path": True,
+                                "ok": after_cnt == 0,
+                            }, ensure_ascii=False)
+
+                        # Scoped path (specific layer or multi-view drawing with geometry in other views)
+                        objs = _collect_view_objects(v, layer=layer_flt, exclude_system=True)
+                        before_cnt = len(objs)
+                        if objs:
+                            d21 = CastTo(doc7, "IKompasDocument2D1")
+                            sel = d21.SelectionManager
+                            try:
+                                sel.UnselectAll()
+                                sel.Select(objs[0] if len(objs) == 1 else objs)
+                                doc5.ksDeleteObj(0)
+                            finally:
+                                try:
+                                    sel.UnselectAll()
+                                except Exception:
+                                    pass
+                        after_cnt = len(_collect_view_objects(v, layer=layer_flt, exclude_system=True))
+                        return json.dumps({
+                            "document": doc7.PathName or doc7.Name,
+                            "view": int(v.Number),
+                            "layer": layer_flt,
+                            "before": before_cnt,
+                            "after": after_cnt,
+                            "deleted": max(0, before_cnt - after_cnt),
+                            "fast_path": False,
+                            "ok": after_cnt == 0,
+                        }, ensure_ascii=False)
+
                     if act == "list_layers":
                         v = _get_view(d2, int(prm.get("view", -1)))
                         lyrs = v.Layers
@@ -671,12 +814,8 @@ def register(mcp, srv):
                     if act == "list_objects":
                         v = _get_view(d2, int(prm.get("view", -1)))
                         limit = int(prm.get("limit", 100))
-                        dc = CastTo(v, "IDrawingContainer")
-                        objs = dc.Objects(0)  # 0 = all objects
-                        if objs is None:
-                            objs = []
-                        elif not isinstance(objs, (list, tuple)):
-                            objs = [objs]
+                        layer_flt = int(prm.get("layer", -1))
+                        objs = _collect_view_objects(v, layer=layer_flt)
                         rows = []
                         for o in objs[:limit]:
                             try:
@@ -833,6 +972,7 @@ def register(mcp, srv):
                                 fit=bool(prm.get("fit", True)),
                                 resolution=int(prm.get("resolution", 200)),
                                 max_px=int(prm.get("max_px", 1400)),
+                                page=int(prm.get("page", 0)),
                                 document=document,
                             )
                             ok_r = not res_str.startswith("Failed") and os.path.isfile(out_path)
