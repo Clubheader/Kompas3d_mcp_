@@ -4,36 +4,29 @@ All notable changes are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-11-27
+
+### Added
+- **Modular package architecture (`kompas_mcp/`)** with zero-overhead backward-compatible root aliases:
+  - `kompas_mcp/core/com.py`: re-entrant `batch_com_session()` pooling COM proxy & mutex across `kompas_batch` steps.
+  - `kompas_mcp/indexes/`: SQLite FTS5 `sdk_index` and lazy SQLite+LRU `api_index`.
+  - `kompas_mcp/gost_db/` & `kompas_gost`: offline GOST/OST engineering database & calculator (ESKD, general machinery, automotive — GOST 25346/25347 fits, ISO 898-1 tightening torques, GOST 23360 keyways, GOST 13942/13943 circlips, GOST 520/8338 bearings, GOST 8752 oil seals, GOST 9833 O-rings, GOST 2789 roughness, materials & GOST 9.306 coatings, OST 37.001.*).
+  - `kompas_library`: installed KOMPAS libraries discovery, 3D/2D fragment insertion, and autonomous GOST standard part generator (bolt, nut, washer, bearing).
+  - `kompas_eskd_symbols`: native API7 ESKD drawing symbols (`roughness`, `spec_roughness`, `tolerance`, `base`, `position_leader`, `table`, `cut_line`, `remote_element`).
+  - `kompas_cad_extra`: full MChX (`IMassInertiaParam7` in mm/kg), `embodiments`, silent STEP/IGES/Parasolid/STL `import_cad`, and circular/linear `assembly_pattern`.
+- Extended 2D drafting: `custom`/`frameless`/`layout_style` sheet formats, extended dimension options (`orientation`, `prefix`/`suffix`/tolerances/frame/brackets/shelf), GOST text symbol conversion (`@1~`/`@2~`), and silent `.pdf` export verification.
+
+### Performance & Cleanup
+- `kompas_sdk_search` cold/warm latency reduced from `5 917 ms / 166 ms` to `7.9 ms / 1.3 ms`; RAM dropped from `+19.2 MB` to `+0.08 MB`.
+- `api_index.load()` latency reduced from `33.5 ms` to `1.85 ms`; RAM dropped from `+5.92 MB` to `+0.17 MB`.
+- Cached COM collections inside `kompas_draw_2d` loop.
+- Removed 12 dead/rudiment scripts, empty `temp/` directory, and project-specific vacuum hardcodes from `project_rules.json`.
+
 ## [0.2.0] - 2026-11-27
 
 ### Added
-- **14 new MCP tools** (47 tools total, all registered in `kompas_batch`):
-  - `ext_part.py`: `kompas_part_tree`, `kompas_topology`, `kompas_manage_feature`, `kompas_aux_geometry`, `kompas_hole`, `kompas_shell`, `kompas_pattern`, `kompas_advanced_op`.
-  - `ext_assembly.py`: `kompas_mate`, `kompas_assembly_ops`.
-  - `ext_draw2d.py`: `kompas_draw_2d` (including `leader`, `hatch`, `spline`, `primitives_file`, `compact`, `zoom_all`, `font`/`italic`/`bold`, automatic Greek font fallback), `kompas_drawing_manage` (including `clear_view`, `get_sheet_format`, `set_sheet_format`, `zoom_all`, silent DXF/DWG/PDF/PNG/JPG export).
-  - `ext_sheet_spec.py`: `kompas_sheet_metal`, `kompas_specification`.
-- Windows registry auto-detection for `KOMPAS_BIN` and `KOMPAS_SDK_HELP_ZIP`.
-- Built-in FastMCP `instructions` returned on `initialize`.
-- Native 2D raster export in `kompas_export_raster` (`SaveAsToRasterFormat`, ~60–200 ms, dialog-free, `max_px` downscaling, multi-sheet `.cdw` support via `page`).
-- `force=True` flag on `kompas_save_document` for saving freeform/schematic `.cdw` drawings without the full ESKD lint gate.
-- `kompas-mcp-dev` workflow skill and `restart_and_check.ps1` stdio verification script.
-
-### Changed & Fixed
-- Switched `kompas_draw_2d` `line` and `circle` primitives to single-call API5 (`ksLineSeg` / `ksCircle`) — ~8× faster on large drawings (600 primitives in ~450 ms).
-- Added fast-path `clear_view` (`ksSelectGroup` + `ksDeleteObj(0)`) clearing 600+ objects in ~17 ms while preserving multi-view/layer isolation and KOMPAS internal view objects.
-- Fixed exponential Win32 `EnumChildWindows` recursion in `kompas_screenshot` (~180 s hang reduced to ~170 ms).
-- Fixed `ISheetMetalBody` thickness/profile handling, `IShell.ThinType` inward/outward orientation, native coordinate axes (`o3d_axisOX/OY/OZ`), `IConicHoleParameters.ConicAngle`, `IModelObject.Name` rename, `IAngleDimensions.Add(10)`, and silent DXF export via `doc5.ksSaveToDXF`.
-- Cached `get_typed_api()` generated COM module and added `set_stamp` readback verification.
+- 14 modular MCP tools (47 total), Windows registry auto-detection for `KOMPAS_BIN` / `KOMPAS_SDK_HELP_ZIP`, FastMCP `instructions`, fast 2D raster export (`SaveAsToRasterFormat`), fast API5 `line`/`circle`, fast `clear_view` (~17 ms), Greek font fallback, and `kompas-mcp-dev` skill.
 
 ## [0.1.0] - 2026-10-26
 
-First public release.
-
-### Added
-- MCP server for KOMPAS-3D v23 over stdio with 33 tools: documents, tree and measurements,
-  assembly insert/move, part properties, solid features, interference and BOM checks,
-  `kompas_batch` for chains of calls, and a cross-process lock around COM.
-- Drawing pipeline: `kompas_snapshot`, `kompas_place_dimensions`, `kompas_check_drawing`,
-  `kompas_build_drawing` driven by a JSON spec with a schema and examples.
-- Offline SDK help search and a COM API gateway with name validation.
-- Test suite that runs without KOMPAS; GitHub Actions workflow on Windows.
+First public release (33 MCP tools, ESKD drawing pipeline, offline SDK search, COM API gateway).

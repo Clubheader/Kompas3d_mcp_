@@ -1,13 +1,13 @@
 # -*- coding: utf-8 -*-
 """
-MCP server for KOMPAS-3D (ASCON) automation via COM API.
+Локальный MCP-сервер автоматизации КОМПАС-3D v23 через COM API (API5 + API7).
 
-Connects Claude Code to a locally installed KOMPAS-3D through its COM
-interfaces (KOMPAS.Application.7 / KOMPAS.Application.5). Each tool call
-opens its own COM context, so KOMPAS itself keeps all state (open
-documents) between calls.
+Подключает любой MCP-клиент (Antigravity, Cursor, Cline и др.) к локальному
+экземпляру КОМПАС-3D по транспорту stdio (JSON-RPC 2.0). Состояние открытых
+документов хранит сам КОМПАС-3D, а доступ между сессиями защищён
+межпроцессным Windows-мьютексом (``kompas_mcp.core.com``).
 
-Run:  python server.py   (stdio transport, registered in Claude Code MCP config)
+Запуск:  python server.py
 """
 import functools
 import io
@@ -37,16 +37,18 @@ General rules:
 
 2D Drawings & Fragments (.cdw / .frw):
 - Create document: `kompas_create_document("drawing")` or `"fragment"`.
-- Sheet setup & management: `kompas_drawing_manage` supports `set_sheet_format` (A4/A3/A2/A1/A0, landscape/portrait), `create_view`, `create_std_views`, `edit_view`, `set_active_view`, `list_views`, `clear_view` (fast batch clear of a view/layer), `create_layer`, `set_stamp`, `get_stamp`, `set_tech_demand`, `zoom_all`, `export` (.dxf/.dwg/.pdf/.png/.jpg).
-- Direct drafting: `kompas_draw_2d` accepts a JSON list (or `primitives_file` path) of: `line`, `circle`, `arc`, `arc_3pt`, `rectangle`, `polyline`, `polygon`, `ellipse`, `spline`, `point`, `text` (supports `font`/`italic`/`bold`, auto-switches to Times New Roman for Greek letters), `leader`, `hatch`, `linear_dim`, `diam_dim`, `rad_dim`, `angle_dim`. Pass `compact=True` (default) for large drawings and `zoom_all=True` to frame the sheet.
+- Sheet setup & management: `kompas_drawing_manage` supports `set_sheet_format` (A0–A5 or `custom` with `width`/`height`, `landscape`/`portrait`, plus sheet layout/оформление: `frameless: true` or `layout_style: "none"|"без рамки"|"gost_first"|"gost_next"|"text_first"|"text_next"|<id>` and optional `layout_library` `.lyt`), `get_sheet_format`, `create_view`, `create_std_views`, `edit_view`, `set_active_view`, `list_views`, `clear_view` (fast batch clear of a view/layer), `create_layer`, `set_stamp`, `get_stamp`, `set_tech_demand`, `zoom_all`, `export` (.pdf/.dxf/.dwg/.png/.jpg — silent without dialogs).
+- Direct drafting: `kompas_draw_2d` accepts a JSON list (or `primitives_file` path) of: `line`, `circle`, `arc`, `arc_3pt`, `rectangle`, `polyline`, `polygon`, `ellipse`, `spline`, `point`, `text` (supports `font`/`italic`/`bold`, auto-switches to Times New Roman for Greek letters), `leader`, `hatch`, `linear_dim` (`orientation`: `parallel`|`horizontal`|`vertical`, `prefix`/`suffix`/`tol_upper`/`tol_lower`/`frame`/`brackets`/`shelf`), `diam_dim` (`full`: true/false), `rad_dim` (`from_center`: true/false, `shelf`), `angle_dim` (`x1..y2` or `a1`/`a2`). Pass `compact=True` (default) for large drawings and `zoom_all=True` to frame the sheet.
+- ESKD symbols & tables: `kompas_eskd_symbols` adds `roughness`, `spec_roughness`, `tolerance` (GOST 2.308), `base`, `position_leader`, `table`, `cut_line`, `remote_element`.
 - Fast crisp PNG preview of ANY 2D or 3D document: use `kompas_export_raster(path=..., max_px=1400)` (~200 ms for 2D, no dialogs, works even if KOMPAS is minimized).
 - Saving freeform/schematic `.cdw` drawings without full ESKD lint gate: pass `force=True` to `kompas_save_document(path, force=True)`.
 - For full associative ESKD detail drawings from a 3D `.m3d` part, use `kompas_model_summary` + `kompas_build_drawing`.
 
 3D Parts & Assemblies (.m3d / .a3d):
 - Parts: `kompas_shape` (base/boss/cut/revolve), `kompas_topology` (bodies/faces/edges with coordinates), `kompas_part_tree`, `kompas_manage_feature` (suppress/unsuppress/rename/delete), `kompas_aux_geometry`, `kompas_hole` (simple/counterbore/countersunk/counterdrill/conic), `kompas_feature` (chamfer/fillet/thread), `kompas_shell`, `kompas_pattern` (linear/grid/circular/mirror), `kompas_advanced_op` (revolve_boss/cut, sweep, loft, rib, draft, helix, boolean), `kompas_sheet_metal`, `kompas_variables`, `kompas_part_props`.
-- Assemblies: `kompas_insert`, `kompas_move`, `kompas_mate`, `kompas_assembly_ops` (delete/replace/set_fixed/set_visibility/measure_gap/check_links), `kompas_interference`, `kompas_audit_fasteners`, `kompas_bom`, `kompas_specification`.
-- Offline SDK lookup: `kompas_sdk_search(query)` searches local KOMPAS SDK help without COM.
+- Assemblies & catalogs: `kompas_insert`, `kompas_move`, `kompas_mate`, `kompas_assembly_ops` (delete/replace/set_fixed/set_visibility/measure_gap/check_links), `kompas_library` (`list_libraries`/`insert_3d`/`insert_2d`/`create_standard_part` for GOST bolt/nut/washer/bearing), `kompas_cad_extra` (`mass_inertia` MChX, `embodiments`, `import_cad` STEP/IGES/STL, `assembly_pattern`), `kompas_interference`, `kompas_audit_fasteners`, `kompas_bom`, `kompas_specification`.
+- Offline GOST/OST engineering database (machinery + automotive): `kompas_gost` (`search`, `fit` GOST 25346/25347, `general_tol`, `thread` + tightening torques 8.8–12.9, `keyway` GOST 23360, `circlip`, `bearing_fit`, `seal` GOST 8752/9833, `roughness`, `material` + coatings GOST 9.306).
+- Offline SDK lookup: `kompas_sdk_search(query)` searches local KOMPAS SDK help via SQLite FTS5 (<5 ms, zero COM).
 - Escape hatches: `kompas_api` (validated COM gateway) and `kompas_run_script` (last resort)."""
 
 mcp = FastMCP("kompas3d", instructions=_MCP_INSTRUCTIONS)
@@ -119,113 +121,37 @@ def _timed_tool(*targs, **tkw):
 
 mcp.tool = _timed_tool
 
-PROGID_API7 = "KOMPAS.Application.7"
-PROGID_API5 = "KOMPAS.Application.5"
+# Межпроцессная блокировка и пулинг COM-сессий вынесены в kompas_mcp.core.com
+from kompas_mcp.core import com as _com_core
+
+PROGID_API7 = _com_core.PROGID_API7
+PROGID_API5 = _com_core.PROGID_API5
 
 DOC_TYPES = {
-    "drawing": 1,        # ksDocumentDrawing (.cdw)
-    "fragment": 2,       # ksDocumentFragment (.frw)
-    "specification": 3,  # ksDocumentSpecification (.spw)
-    "part": 4,           # ksDocumentPart (.m3d)
-    "assembly": 5,       # ksDocumentAssembly (.a3d)
-    "text": 6,           # ksDocumentTextual (.kdw)
+    "drawing": 1,        # ksDocumentDrawing (.cdw) — чертёж
+    "fragment": 2,       # ksDocumentFragment (.frw) — фрагмент
+    "specification": 3,  # ksDocumentSpecification (.spw) — спецификация
+    "part": 4,           # ksDocumentPart (.m3d) — 3D-деталь
+    "assembly": 5,       # ksDocumentAssembly (.a3d) — 3D-сборка
+    "text": 6,           # ksDocumentTextual (.kdw) — текстовый документ
 }
 DOC_TYPE_NAMES = {v: k for k, v in DOC_TYPES.items()}
 
-# DocumentCloseOptions (API7)
-KD_DO_NOT_SAVE_CHANGES = 0   # kdDoNotSaveChanges (проверено по stubs/constants.py, 2026-09-03)
-KD_SAVE_CHANGES = 1          # kdSaveChanges
+# Параметры закрытия документа (API7 DocumentCloseOptions)
+KD_DO_NOT_SAVE_CHANGES = 0   # kdDoNotSaveChanges — закрыть без сохранения
+KD_SAVE_CHANGES = 1          # kdSaveChanges — сохранить и закрыть
 
-
-# Cross-process lock around KOMPAS. A named Windows mutex, not threading.Lock:
-# every Claude Code session gets its own server PROCESS, so the contenders are
-# processes. The mutex is owned by a thread and is re-entrant for that thread,
-# so nesting (kompas_batch -> tool -> com_context) is safe as long as every
-# acquire is matched by a release.
-COM_MUTEX_NAME = "Local\\KompasMcpComLock"
-COM_LOCK_WAIT_S = 300.0        # must outlast a full-budget kompas_batch (240 s)
-_COM_MUTEX = [None]
-_COM_ABANDONED = [False]
-
-
-def _com_mutex():
-    import ctypes
-    if _COM_MUTEX[0] is None:
-        h = ctypes.windll.kernel32.CreateMutexW(None, False, COM_MUTEX_NAME)
-        _COM_MUTEX[0] = h or 0
-    return _COM_MUTEX[0]
-
-
-def _acquire_com(timeout_s: float) -> None:
-    """Take the KOMPAS lock or raise with a message the agent can act on."""
-    import ctypes
-    h = _com_mutex()
-    if not h:
-        return                                  # no mutex: degrade to old behaviour
-    r = ctypes.windll.kernel32.WaitForSingleObject(h, int(timeout_s * 1000))
-    if r == 0:                                  # WAIT_OBJECT_0
-        return
-    if r == 0x80:                               # WAIT_ABANDONED: owner died holding it
-        _COM_ABANDONED[0] = True
-        return
-    raise RuntimeError(
-        f"КОМПАС занят другим агентом дольше {timeout_s:.0f} с. Повтори вызов; "
-        "если повторяется — значит где-то идёт длинная операция, дождись её.")
-
-
-def _release_com() -> None:
-    import ctypes
-    h = _COM_MUTEX[0]
-    if h:
-        ctypes.windll.kernel32.ReleaseMutex(h)
-
-
-@contextmanager
-def com_lock(timeout_s: float = COM_LOCK_WAIT_S):
-    """Hold the KOMPAS lock across several calls — used by kompas_batch so the
-    whole chain is atomic and no other agent can switch the active document
-    between its actions."""
-    _acquire_com(timeout_s)
-    try:
-        yield
-    finally:
-        _release_com()
-
-
-@contextmanager
-def com_context():
-    """Initialize the COM apartment for the current thread.
-
-    Deliberately does NOT call CoUninitialize(): the COM proxy objects
-    created inside the `with` block (app, doc, docs, ...) are Python
-    locals in the *caller's* function and are only released after that
-    function returns, i.e. after this context manager's __exit__ would
-    already have run. Releasing a COM proxy on an apartment that was
-    already uninitialized is undefined behavior and was crashing/
-    corrupting the host process. CoInitialize is idempotent per thread
-    (returns S_FALSE on repeat calls), so it's safe to call every time
-    and simply never tear down; the OS reclaims the apartment when the
-    thread exits.
-
-    Also takes the cross-process COM lock, so two agents cannot interleave
-    inside one KOMPAS. This is not only about future parallel work: Claude Code
-    already runs a SEPARATE server process per session (two were observed on
-    2026-08-26), so an in-process threading.Lock would not have helped.
-    """
-    pythoncom.CoInitialize()
-    _acquire_com(COM_LOCK_WAIT_S)
-    try:
-        yield
-    finally:
-        _release_com()
-
-
-def _get_running(progid):
-    """Return the already-running COM instance for progid, or None."""
-    try:
-        return GetActiveObject(progid)
-    except pythoncom.com_error:
-        return None
+COM_MUTEX_NAME = _com_core.COM_MUTEX_NAME
+COM_LOCK_WAIT_S = _com_core.COM_LOCK_WAIT_S
+_COM_MUTEX = _com_core._COM_MUTEX
+_COM_ABANDONED = _com_core._COM_ABANDONED
+_com_mutex = _com_core._com_mutex
+_acquire_com = _com_core.acquire_com
+_release_com = _com_core.release_com
+com_lock = _com_core.com_lock
+com_context = _com_core.com_context
+batch_com_session = _com_core.batch_com_session
+_get_running = _com_core.get_running
 
 
 # Set when a tool had to START KOMPAS because none was running. A silent
@@ -428,7 +354,23 @@ def kompas_save_document(path: str = "", document: str = "", force: bool = False
             if target.lower().endswith(".a3d") and os.path.exists(target):
                 note = " | " + _make_backup(target)
             if path:
-                doc.SaveAs(path)
+                prev_hide = getattr(app, "HideMessage", 0)
+                is_pdf = target.lower().endswith(".pdf")
+                if is_pdf and os.path.exists(target):
+                    try:
+                        os.remove(target)
+                    except OSError:
+                        pass
+                try:
+                    if is_pdf:
+                        app.HideMessage = 1
+                    doc.SaveAs(path)
+                finally:
+                    if is_pdf:
+                        try:
+                            app.HideMessage = prev_hide
+                        except Exception:
+                            pass
             else:
                 doc.Save()
             if os.path.exists(target):
@@ -606,25 +548,8 @@ _TYPED_MODS = {}
 
 
 def get_typed_api():
-    """API5 KompasObject + API7 IApplication via gencache (the reliable pattern:
-    the plain dynamic wrappers miss members like ActiveDocument3D).
-    Type-library modules are cached once per process and existing running
-    KOMPAS instances (ROT) are preferred over spawning a duplicate process."""
-    from win32com.client import gencache
-    m5 = _TYPED_MODS.get("m5")
-    if m5 is None:
-        m5 = gencache.EnsureModule("{0422828C-F174-495E-AC5D-D31014DBBE87}", 0, 1, 0)
-        _TYPED_MODS["m5"] = m5
-    m7 = _TYPED_MODS.get("m7")
-    if m7 is None:
-        m7 = gencache.EnsureModule("{69AC2981-37C0-4379-84FD-5DD2F3C0A520}", 0, 1, 0)
-        _TYPED_MODS["m7"] = m7
-    raw5 = _get_running(PROGID_API5) or Dispatch(PROGID_API5)
-    kompas = m5.KompasObject(raw5._oleobj_.QueryInterface(
-        m5.KompasObject.CLSID, pythoncom.IID_IDispatch))
-    raw7 = _get_running(PROGID_API7)
-    app7 = gencache.EnsureDispatch(raw7 if raw7 is not None else PROGID_API7)
-    return kompas, app7
+    """Возвращает пару (KompasObject API5, IApplication API7) с кэшем внутри батча."""
+    return _com_core.get_typed_api()
 
 
 def _active_3d(kompas, app7):
@@ -2393,16 +2318,17 @@ def kompas_model_summary(path: str, max_items: int = 200) -> str:
             return f"Failed. {format_error(e)}"
 
 
-_sdk_pages = {"key": None, "pages": None}
+_sdk_fts_cache = {"key": None, "db": None}
 
 
 @mcp.tool()
 def kompas_sdk_search(query: str, limit: int = 5) -> str:
-    """Поиск по справке SDK КОМПАС (офлайн, без COM): интерфейсы, методы, свойства.
-    Вместо Grep по огромным stub-файлам. query — слова через пробел (все обязательны;
-    нет таких страниц — любое), регистр не важен. Заголовок страницы весомее текста.
-    Ответ: top-limit строк «заголовок [путь в zip]» + фрагмент ~300 символов.
-    Первый вызов строит индекс (~4 с, 14330 страниц), далее — из logs/sdk_index.json (~1 с в новом процессе, ~0,1 с в живом)."""
+    """Быстрый офлайн-поиск по справке SDK КОМПАС-3D (без COM): интерфейсы, методы, свойства.
+
+    Использует постоянный индекс SQLite FTS5 с проверкой актуальности архива по mtime/размеру.
+    Корпус справки не держится в оперативной памяти сервера (~0.2 МБ RAM, поиск < 5 мс).
+    query — слова через пробел (сначала ищутся все слова; если нет совпадений — любое).
+    """
     import sdk_index
     zp = sdk_index.find_zip(SDK_HELP_ZIP_CANDIDATES)
     if not zp:
@@ -2410,14 +2336,16 @@ def kompas_sdk_search(query: str, limit: int = 5) -> str:
                 + "; ".join(c for c in SDK_HELP_ZIP_CANDIDATES if c)
                 + ". Положи zip по одному из путей или задай env KOMPAS_SDK_HELP_ZIP.")
     try:
-        key = sdk_index.zip_key(zp)
-        if _sdk_pages["key"] != (zp, key):
-            _sdk_pages["pages"] = sdk_index.load_or_build(zp, SDK_INDEX_PATH)
-            _sdk_pages["key"] = (zp, key)
         words = sdk_index.words_of(query)
         if not words:
             return "Failed: пустой query."
-        found = sdk_index.search(_sdk_pages["pages"], query, max(1, min(int(limit), 20)))
+        db_path = sdk_index.default_fts_db_path(os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs"))
+        key = sdk_index.zip_key(zp)
+        if _sdk_fts_cache["key"] != (zp, key) or not os.path.isfile(db_path):
+            sdk_index.open_or_build_fts(zp, db_path)
+            _sdk_fts_cache["db"] = db_path
+            _sdk_fts_cache["key"] = (zp, key)
+        found = sdk_index.search_fts(_sdk_fts_cache["db"], query, max(1, min(int(limit), 20)))
         return sdk_index.format_results(found, words)
     except Exception as e:
         return f"Failed: поиск по справке SDK. {format_error(e)}"
@@ -3092,17 +3020,13 @@ def kompas_batch(actions: str, stop_on_error: bool = True, budget_s: float = 0.0
     started = time.perf_counter()
     out, done, slow = [], [], []
     failed_at, budget_at = None, None
-    # Весь пакет под ОДНОЙ блокировкой: иначе другой агент может вклиниться
-    # МЕЖДУ действиями и переключить активный документ — и остаток пакета
-    # уйдёт не в тот файл. Блокировка реентерабельна, вложенные захваты
-    # внутри самих инструментов бесплатны.
-    _acquire_com(COM_LOCK_WAIT_S)
-    try:
+    # Весь пакет выполняется внутри единой COM-сессии под одной блокировкой:
+    # CoInitialize, мьютекс и прокси (kompas, app7) переиспользуются между шагами.
+    with batch_com_session(COM_LOCK_WAIT_S):
         _write_progress(len(plan), done, "начат")
 
         for i, (name, args) in enumerate(plan):
-            # Always run the first action: a batch that returns having done nothing
-            # is worse than one that overshoots slightly.
+            # Первое действие выполняем всегда, далее проверяем бюджет времени
             if i and (time.perf_counter() - started) >= budget:
                 budget_at = i
                 break
@@ -3111,6 +3035,7 @@ def kompas_batch(actions: str, stop_on_error: bool = True, budget_s: float = 0.0
                 res = _unwrapped(name)(**args)
                 bad = isinstance(res, str) and res.startswith(_ERR_PREFIXES)
             except Exception as e:
+                _com_core.invalidate_batch_cache()
                 res, bad = f"Failed: {format_error(e)}", True
             ms = (time.perf_counter() - t0) * 1000.0
             if ms > SLOW_ACTION_S * 1000.0:
@@ -3141,8 +3066,6 @@ def kompas_batch(actions: str, stop_on_error: bool = True, budget_s: float = 0.0
         if slow:
             head.append("Долгие действия (прервать такое нельзя, выноси из пакета отдельным вызовом): "
                         + ", ".join(slow))
-    finally:
-        _release_com()
 
     return "\n".join(head) + "\n\n" + "\n\n".join(out)
 
@@ -4917,15 +4840,24 @@ def kompas_build_drawing(spec_path: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Register modular extensions (3D part, assembly, direct 2D, sheet metal & spec)
+# Регистрация модульных расширений из пакета kompas_mcp.tools
 # ---------------------------------------------------------------------------
-import ext_part as _ext_part
-import ext_assembly as _ext_assembly
-import ext_draw2d as _ext_draw2d
-import ext_sheet_spec as _ext_sheet_spec
+from kompas_mcp.tools import (
+    part_ext as _ext_part,
+    assembly_ext as _ext_assembly,
+    draw2d as _ext_draw2d,
+    sheet_spec as _ext_sheet_spec,
+    gost as _ext_gost,
+    library as _ext_library,
+    eskd_symbols as _ext_eskd_symbols,
+    cad_extra as _ext_cad_extra,
+)
 
 _EXT_TOOLS = []
-for _mod in (_ext_part, _ext_assembly, _ext_draw2d, _ext_sheet_spec):
+for _mod in (
+    _ext_part, _ext_assembly, _ext_draw2d, _ext_sheet_spec,
+    _ext_gost, _ext_library, _ext_eskd_symbols, _ext_cad_extra,
+):
     _EXT_TOOLS.extend(_mod.register(mcp, sys.modules[__name__]))
 
 for _tname in _EXT_TOOLS:

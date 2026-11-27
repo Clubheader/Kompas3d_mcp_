@@ -31,7 +31,7 @@ class ProjectRulesV5(unittest.TestCase):
         tt = self.r["tt_templates"]
         self.assertEqual(tt["general_tol"], "Общие допуски по ГОСТ 30893.1-m.")
         self.assertEqual(tt["copper"], "Медь М1 ГОСТ 859-2014")
-        self.assertIn("0,6 МПа", tt["pressure_test"])
+        self.assertIn("герметичность", tt["pressure_test"])
         joined = " ".join(tt.values())
         for bad in ("М0б", "1 МПа", "нагартован"):
             self.assertNotIn(bad, joined)

@@ -146,6 +146,9 @@ def test_greek_font_detection_and_text_style(monkeypatch):
     assert ext_draw2d._resolve_text_font("α + β", font="   ") == "Times New Roman"
     assert ext_draw2d._resolve_text_font("ГОСТ 2.304") is None
     assert ext_draw2d._resolve_text_font("ГОСТ 2.304", font="Arial") == "Arial"
+    assert ext_draw2d._format_gost_str("Вал Ø20 45°") == "Вал @2~20 45@1~"
+    assert ext_draw2d._format_gost_str("Вал Ø20", font="Arial") == "Вал Ø20"
+    assert ext_draw2d._format_gost_str("α = 45°") == "α = 45°"
 
     class DummyItem:
         def __init__(self):
@@ -228,6 +231,110 @@ def test_collect_view_objects_filter(monkeypatch):
 def test_mcp_instructions_present():
     assert server.mcp.instructions and "kompas_export_raster" in server.mcp.instructions
     assert "clear_view" in server.mcp.instructions
+    assert "frameless" in server.mcp.instructions
+    assert ".pdf" in server.mcp.instructions
+
+
+def test_layout_style_and_sheet_format_helpers():
+    assert ext_draw2d.SHEET_FORMATS["custom"] == 6
+    assert ext_draw2d._resolve_layout_style("none") == 0
+    assert ext_draw2d._resolve_layout_style("frameless") == 0
+    assert ext_draw2d._resolve_layout_style("без рамки") == 0
+    assert ext_draw2d._resolve_layout_style("Без оформления") == 0
+    assert ext_draw2d._resolve_layout_style("gost_first") == 1
+    assert ext_draw2d._resolve_layout_style("ГОСТ") == 1
+    assert ext_draw2d._resolve_layout_style("gost_next") == 2
+    assert ext_draw2d._resolve_layout_style("text_first") == 3
+    assert ext_draw2d._resolve_layout_style(25) == 25
+    assert ext_draw2d._resolve_layout_style("42") == 42
+    assert ext_draw2d._resolve_layout_style(False) == 0
+    assert ext_draw2d._resolve_layout_style(True) == 1
+    with pytest.raises(ValueError):
+        ext_draw2d._resolve_layout_style("unknown_layout")
+
+
+def test_pdf_export_silent_handles_kompas_false_return(tmp_path):
+    pdf_out = tmp_path / "sheet.pdf"
+
+    class DummyApp:
+        HideMessage = 0
+
+    class DummyDoc:
+        DocumentType = 1
+        PathName = ""
+        Changed = False
+
+        def SaveAs(self, p):
+            # Reproduce KOMPAS v23 behavior: writes valid %PDF- file yet returns False
+            with open(p, "wb") as f:
+                f.write(b"%PDF-1.6\n%test-content-0123456789\n%%EOF\n")
+            return False
+
+    app = DummyApp()
+    ok = ext_draw2d.export_2d_silent(app, DummyDoc(), str(pdf_out))
+    assert ok is True
+    assert app.HideMessage == 0
+    assert ext_draw2d._is_valid_pdf(str(pdf_out))
+
+    # Non-PDF garbage must be rejected
+    bad_pdf = tmp_path / "bad.pdf"
+    bad_pdf.write_bytes(b"not a pdf at all here")
+    assert not ext_draw2d._is_valid_pdf(str(bad_pdf))
+
+
+def test_dim_validation_orientation_and_options(monkeypatch):
+    # angle_dim accepts either x1..y2 or a1/a2
+    a_pts = ext_draw2d.validate_draw_2d_args('{"type":"angle_dim","xc":0,"yc":0,"x1":10,"y1":0,"x2":0,"y2":10}')
+    assert len(a_pts) == 1
+    a_ang = ext_draw2d.validate_draw_2d_args('{"type":"angle_dim","xc":0,"yc":0,"a1":0,"a2":45}')
+    assert len(a_ang) == 1
+    with pytest.raises(ValueError):
+        ext_draw2d.validate_draw_2d_args('{"type":"angle_dim","xc":0,"yc":0,"r":20}')
+
+    # Smart default orientation + named aliases
+    assert ext_draw2d._resolve_dim_orientation(None, 0, 0, 50, 0) == 1      # horizontal
+    assert ext_draw2d._resolve_dim_orientation(None, 10, 0, 10, 40) == 2    # vertical
+    assert ext_draw2d._resolve_dim_orientation(None, 0, 0, 30, 40) == 0     # parallel
+    assert ext_draw2d._resolve_dim_orientation("horizontal", 0, 0, 30, 40) == 1
+    assert ext_draw2d._resolve_dim_orientation("vertical", 0, 0, 30, 40) == 2
+    assert ext_draw2d._resolve_dim_orientation("aligned", 0, 0, 30, 40) == 0
+    with pytest.raises(ValueError):
+        ext_draw2d._resolve_dim_orientation("diagonal", 0, 0, 10, 10)
+
+    class StrBox:
+        def __init__(self):
+            self.Str = ""
+
+    class DummyDim:
+        def __init__(self):
+            self.ShelfX = None
+            self.ShelfY = None
+            self.Prefix = StrBox()
+            self.Suffix = StrBox()
+            self.TextUnder = StrBox()
+            self.HighDeviation = StrBox()
+            self.LowDeviation = StrBox()
+            self.DeviationOn = False
+            self.Rectangle = False
+            self.Brackets = False
+            self.AutoNominalValue = True
+            self.NominalValue = 100.0
+
+    monkeypatch.setattr(ext_draw2d, "CastTo", lambda obj, iface: obj)
+    d = DummyDim()
+    ext_draw2d._apply_dim_options(d, {
+        "prefix": "L=",
+        "suffix": "*",
+        "tol_upper": "+0,1",
+        "tol_lower": "-0,2",
+        "frame": True,
+        "brackets": True,
+        "shelf": [120, 45],
+    })
+    assert d.ShelfX == 120.0 and d.ShelfY == 45.0
+    assert d.Prefix.Str == "L=" and d.Suffix.Str == "*"
+    assert d.DeviationOn is True and d.HighDeviation.Str == "+0,1" and d.LowDeviation.Str == "-0,2"
+    assert d.Rectangle is True and d.Brackets is True
 
 
 def test_validate_sheet_metal_and_spec():
