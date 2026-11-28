@@ -180,8 +180,113 @@ def test_library_eskd_and_cad_extra_validators():
 
     # cad_extra
     assert cad_extra.validate_cad_extra_args("mass_inertia", "{}")[0] == "mass_inertia"
+    assert cad_extra.validate_cad_extra_args("bolt_clearance", "{}")[0] == "bolt_clearance"
     assert cad_extra.validate_cad_extra_args("assembly_pattern", '{"mode":"circular","count":6}')[0] == "assembly_pattern"
     with pytest.raises(ValueError):
         cad_extra.validate_cad_extra_args("assembly_pattern", '{"mode":"circular","count":1}')
     with pytest.raises(ValueError):
         cad_extra.validate_cad_extra_args("bad_extra", "{}")
+
+
+def test_crop_parser_and_bolt_clearance_logic():
+    assert server._parse_crop_box("") is None
+    assert server._parse_crop_box("[0.1, 0.2, 0.5, 0.8]") == (0.1, 0.2, 0.5, 0.8)
+    with pytest.raises(ValueError):
+        server._parse_crop_box("[0.6, 0.2, 0.4, 0.8]")
+    with pytest.raises(ValueError):
+        server._parse_crop_box("[0.1, 0.2, 1.5]")
+
+    # Болт зажат с обеих сторон по Z (корпус сверху и лапа снизу) -> blocked
+    bolts = [
+        {"name": "Болт M8 (нижний)", "bbox": [0, 0, 0, 12, 12, 25], "axis": [0, 0, 1]},
+        {"name": "Болт M8 (верхний)", "bbox": [100, 0, 0, 112, 12, 25], "axis": [0, 0, 1]},
+    ]
+    obstacles = [
+        {"name": "Лапа корпуса", "bbox": [-10, -10, -25, 25, 25, -4]},
+        {"name": "Стенка корпуса", "bbox": [-10, -10, 30, 25, 25, 60]},
+    ]
+    res = cad_extra.evaluate_bolt_clearance(bolts, obstacles)
+    assert res["ok"] is False
+    assert res["blocked_count"] == 1
+    assert res["blocked"][0]["fastener"] == "Болт M8 (нижний)"
+    assert res["fully_clear"] == 1
+
+
+def test_audit_2d_detects_real_engineering_defects():
+    from kompas_mcp.tools import audit_2d, draw2d
+
+    assert "audit_2d" in draw2d.DRAWING_MANAGE_ACTIONS
+    assert "audit_2d" in server.mcp.instructions
+    assert "bolt_clearance" in server.mcp.instructions
+
+    # Дефектный чертёж: 1 окружность с крестом, 1 без креста; разорванная стенка;
+    # одинаковые штриховки; разрез А-А без CutLine; смещённые виды; наложенные тексты.
+    bad_facts = {
+        "document": "bad.cdw",
+        "total_cut_lines": 0,
+        "views": [
+            {
+                "number": 1, "name": "А-А", "x": 100.0, "y": 200.0, "scale": 1.0,
+                "bbox_sheet": [50, 150, 150, 250],
+                "circles": [
+                    {"xc": 10, "yc": 10, "r": 7.0, "style": 1},  # есть 2 перпендикулярных осевых
+                    {"xc": 40, "yc": 40, "r": 7.0, "style": 1},  # нет центровки!
+                ],
+                "axis_segs": [[0, 10, 20, 10], [10, 0, 10, 20]],
+                "centre_markers": [],
+                "main_segs": [
+                    [0, 0, 50, 0], [50, 0, 50, 30], [50, 30, 0, 30], [0, 30, 0, 0],  # замкнутый контур
+                    [70, 0, 90, 0],  # висящая линия (2 висящих конца)
+                ],
+                "arcs": [],
+                "hatches": [
+                    {"angle": 45.0, "step": 2.5, "style": 0},
+                    {"angle": 45.0, "step": 2.5, "style": 0},
+                    {"angle": 45.0, "step": 2.5, "style": 0},
+                ],
+                "texts": [
+                    {"x": 5, "y": 5, "text": "А-А"},
+                    {"x": 6, "y": 6, "text": "Налезло"},
+                ],
+            },
+            {
+                "number": 2, "name": "Вид сверху", "x": 105.0, "y": 80.0, "scale": 1.0,
+                "bbox_sheet": [55, 30, 155, 130],  # смещён по X на 5 мм!
+                "circles": [{"xc": 0, "yc": 0, "r": 8.0, "style": 1}],
+                "axis_segs": [],
+                "centre_markers": [[0.0, 0.0]],  # отцентрован маркером
+                "main_segs": [], "arcs": [], "hatches": [], "texts": [],
+            },
+        ],
+    }
+    rep = audit_2d.evaluate_2d_facts(bad_facts)
+    assert rep["ok"] is False
+    err_codes = {e["code"] for e in rep["errors"]}
+    warn_codes = {w["code"] for w in rep["warnings"]}
+    assert "A01_MISSING_CENTERS" in err_codes
+    assert "A04_MISSING_CUT_LINES" in err_codes
+    assert "A02_DANGLING_ENDPOINTS" in warn_codes
+    assert "A03_UNIFORM_HATCH" in warn_codes
+    assert "A05_PROJECTION_ALIGNMENT" in warn_codes
+    assert "A06_TEXT_OVERLAPS" in warn_codes
+    assert rep["stats"]["missing_centers"] == 1
+    assert rep["stats"]["dangling_endpoints"] == 2
+
+    # Чистый чертёж должен вернуть ok=True, 0 errors, 0 warnings
+    good_facts = {
+        "document": "good.cdw",
+        "total_cut_lines": 1,
+        "views": [{
+            "number": 1, "name": "А-А", "x": 100.0, "y": 200.0, "scale": 1.0,
+            "bbox_sheet": [50, 150, 150, 250],
+            "circles": [{"xc": 10, "yc": 10, "r": 7.0, "style": 1}],
+            "axis_segs": [[0, 10, 20, 10], [10, 0, 10, 20]],
+            "centre_markers": [],
+            "main_segs": [[0, 0, 50, 0], [50, 0, 50, 30], [50, 30, 0, 30], [0, 30, 0, 0]],
+            "arcs": [],
+            "hatches": [{"angle": 45.0, "step": 2.5}, {"angle": 135.0, "step": 2.5}, {"angle": 45.0, "step": 4.0}],
+            "texts": [{"x": 5, "y": 5, "text": "А-А"}, {"x": 80, "y": 80, "text": "OK"}],
+        }],
+    }
+    rep_good = audit_2d.evaluate_2d_facts(good_facts)
+    assert rep_good["ok"] is True and rep_good["errors_count"] == 0 and rep_good["warnings_count"] == 0

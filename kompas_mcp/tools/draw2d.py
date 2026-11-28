@@ -260,7 +260,7 @@ def _read_dim_nominal(dim):
 
 DRAWING_MANAGE_ACTIONS = (
     "list_views", "create_view", "create_std_views", "edit_view", "set_active_view", "rebuild_views",
-    "clear_view",
+    "clear_view", "audit_2d",
     "list_layers", "create_layer", "set_active_layer",
     "list_objects", "delete_object",
     "get_stamp", "set_stamp",
@@ -1243,6 +1243,13 @@ def register(mcp, srv):
                         doc5.ksZoomPrevNextOrAll(2)
                         return json.dumps({"document": doc7.PathName or doc7.Name, "zoomed": True}, ensure_ascii=False)
 
+                    if act == "audit_2d":
+                        from kompas_mcp.tools import audit_2d as _a2d
+                        facts = _a2d.collect_2d_facts(doc7, d2)
+                        report = _a2d.evaluate_2d_facts(facts)
+                        report["document"] = facts["document"]
+                        return json.dumps(report, ensure_ascii=False)
+
                     if act == "export":
                         raw_path = str(prm.get("path", "")).strip()
                         if not raw_path:
@@ -1250,12 +1257,17 @@ def register(mcp, srv):
                         out_path = os.path.abspath(raw_path)
                         ext = os.path.splitext(out_path)[1].lower()
                         if ext in (".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"):
+                            crop_arg = prm.get("crop", "")
+                            if isinstance(crop_arg, (list, tuple)):
+                                crop_arg = json.dumps(crop_arg)
                             res_str = srv._unwrapped("kompas_export_raster")(
                                 path=out_path,
                                 fit=bool(prm.get("fit", True)),
                                 resolution=int(prm.get("resolution", 200)),
                                 max_px=int(prm.get("max_px", 1400)),
                                 page=int(prm.get("page", 0)),
+                                crop=str(crop_arg or ""),
+                                quadrants=bool(prm.get("quadrants", False)),
                                 document=document,
                             )
                             ok_r = not res_str.startswith("Failed") and os.path.isfile(out_path)

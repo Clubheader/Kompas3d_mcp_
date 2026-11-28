@@ -37,16 +37,16 @@ General rules:
 
 2D Drawings & Fragments (.cdw / .frw):
 - Create document: `kompas_create_document("drawing")` or `"fragment"`.
-- Sheet setup & management: `kompas_drawing_manage` supports `set_sheet_format` (A0–A5 or `custom` with `width`/`height`, `landscape`/`portrait`, plus sheet layout/оформление: `frameless: true` or `layout_style: "none"|"без рамки"|"gost_first"|"gost_next"|"text_first"|"text_next"|<id>` and optional `layout_library` `.lyt`), `get_sheet_format`, `create_view`, `create_std_views`, `edit_view`, `set_active_view`, `list_views`, `clear_view` (fast batch clear of a view/layer), `create_layer`, `set_stamp`, `get_stamp`, `set_tech_demand`, `zoom_all`, `export` (.pdf/.dxf/.dwg/.png/.jpg — silent without dialogs).
+- Sheet setup & management: `kompas_drawing_manage` supports `set_sheet_format` (A0–A5 or `custom` with `width`/`height`, `landscape`/`portrait`, plus sheet layout/оформление: `frameless: true` or `layout_style: "none"|"без рамки"|"gost_first"|"gost_next"|"text_first"|"text_next"|<id>` and optional `layout_library` `.lyt`), `get_sheet_format`, `create_view`, `create_std_views`, `edit_view`, `set_active_view`, `list_views`, `clear_view` (fast batch clear of a view/layer), `audit_2d` (automated check for missing hole centers, dangling contour lines, uniform hatches, missing cut lines, view alignment, text overlaps), `create_layer`, `set_stamp`, `get_stamp`, `set_tech_demand`, `zoom_all`, `export` (.pdf/.dxf/.dwg/.png/.jpg — silent without dialogs).
 - Direct drafting: `kompas_draw_2d` accepts a JSON list (or `primitives_file` path) of: `line`, `circle`, `arc`, `arc_3pt`, `rectangle`, `polyline`, `polygon`, `ellipse`, `spline`, `point`, `text` (supports `font`/`italic`/`bold`, auto-switches to Times New Roman for Greek letters), `leader`, `hatch`, `linear_dim` (`orientation`: `parallel`|`horizontal`|`vertical`, `prefix`/`suffix`/`tol_upper`/`tol_lower`/`frame`/`brackets`/`shelf`), `diam_dim` (`full`: true/false), `rad_dim` (`from_center`: true/false, `shelf`), `angle_dim` (`x1..y2` or `a1`/`a2`). Pass `compact=True` (default) for large drawings and `zoom_all=True` to frame the sheet.
 - ESKD symbols & tables: `kompas_eskd_symbols` adds `roughness`, `spec_roughness`, `tolerance` (GOST 2.308), `base`, `position_leader`, `table`, `cut_line`, `remote_element`.
-- Fast crisp PNG preview of ANY 2D or 3D document: use `kompas_export_raster(path=..., max_px=1400)` (~200 ms for 2D, no dialogs, works even if KOMPAS is minimized).
+- Fast crisp PNG preview & zoomed node inspection of ANY 2D or 3D document: use `kompas_export_raster(path=..., max_px=1400)` (~200 ms for 2D, no dialogs); pass `crop="[x1,y1,x2,y2]"` (0..1 fractions) or `quadrants=True` to inspect bearings, bolts, and title block at full crisp detail!
 - Saving freeform/schematic `.cdw` drawings without full ESKD lint gate: pass `force=True` to `kompas_save_document(path, force=True)`.
 - For full associative ESKD detail drawings from a 3D `.m3d` part, use `kompas_model_summary` + `kompas_build_drawing`.
 
 3D Parts & Assemblies (.m3d / .a3d):
 - Parts: `kompas_shape` (base/boss/cut/revolve), `kompas_topology` (bodies/faces/edges with coordinates), `kompas_part_tree`, `kompas_manage_feature` (suppress/unsuppress/rename/delete), `kompas_aux_geometry`, `kompas_hole` (simple/counterbore/countersunk/counterdrill/conic), `kompas_feature` (chamfer/fillet/thread), `kompas_shell`, `kompas_pattern` (linear/grid/circular/mirror), `kompas_advanced_op` (revolve_boss/cut, sweep, loft, rib, draft, helix, boolean), `kompas_sheet_metal`, `kompas_variables`, `kompas_part_props`.
-- Assemblies & catalogs: `kompas_insert`, `kompas_move`, `kompas_mate`, `kompas_assembly_ops` (delete/replace/set_fixed/set_visibility/measure_gap/check_links), `kompas_library` (`list_libraries`/`insert_3d`/`insert_2d`/`create_standard_part` for GOST bolt/nut/washer/bearing), `kompas_cad_extra` (`mass_inertia` MChX, `embodiments`, `import_cad` STEP/IGES/STL, `assembly_pattern`), `kompas_interference`, `kompas_audit_fasteners`, `kompas_bom`, `kompas_specification`.
+- Assemblies & catalogs: `kompas_insert`, `kompas_move`, `kompas_mate`, `kompas_assembly_ops` (delete/replace/set_fixed/set_visibility/measure_gap/check_links), `kompas_library` (`list_libraries`/`insert_3d`/`insert_2d`/`create_standard_part` for GOST bolt/nut/washer/bearing), `kompas_cad_extra` (`mass_inertia` MChX, `embodiments`, `import_cad` STEP/IGES/STL, `assembly_pattern`, `bolt_clearance` DFM tool-access check), `kompas_interference`, `kompas_audit_fasteners`, `kompas_bom`, `kompas_specification`.
 - Offline GOST/OST engineering database (machinery + automotive): `kompas_gost` (`search`, `fit` GOST 25346/25347, `general_tol`, `thread` + tightening torques 8.8–12.9, `keyway` GOST 23360, `circlip`, `bearing_fit`, `seal` GOST 8752/9833, `roughness`, `material` + coatings GOST 9.306).
 - Offline SDK lookup: `kompas_sdk_search(query)` searches local KOMPAS SDK help via SQLite FTS5 (<5 ms, zero COM).
 - Escape hatches: `kompas_api` (validated COM gateway) and `kompas_run_script` (last resort)."""
@@ -1257,26 +1257,49 @@ def _confirm_raster_dialog(stop, timeout=120.0):
     return "no export dialog appeared"
 
 
+def _parse_crop_box(crop: str):
+    """Разбирает нормализованную область кропа ``[x1, y1, x2, y2]`` (доли 0.0..1.0)."""
+    if not crop or not str(crop).strip():
+        return None
+    vals = json.loads(crop) if isinstance(crop, str) else crop
+    if not isinstance(vals, (list, tuple)) or len(vals) != 4:
+        raise ValueError("crop должен быть JSON-массивом [x1, y1, x2, y2] в долях 0.0..1.0.")
+    x1, y1, x2, y2 = [float(v) for v in vals]
+    if not (0.0 <= x1 < x2 <= 1.0 and 0.0 <= y1 < y2 <= 1.0):
+        raise ValueError(f"Некорректный crop={vals}: требуется 0 <= x1 < x2 <= 1 и 0 <= y1 < y2 <= 1.")
+    return (x1, y1, x2, y2)
+
+
 @mcp.tool()
 def kompas_export_raster(path: str, view: str = "current", fit: bool = True,
                          scale: float = 3.0, resolution: int = 300,
-                         max_px: int = 0, page: int = 0, document: str = "") -> str:
-    """Export the active 3D OR 2D document (.m3d/.a3d/.cdw/.frw) to a clean raster
-    (PNG/JPG/BMP) with white background and no UI panels.
-    - For 2D drawings/fragments: uses native ksDocument2D.SaveAsToRasterFormat
-      (~200 ms, zero modal dialogs, works even if KOMPAS is minimized).
-    - For 3D models: sets projection, fits view, confirms KOMPAS export dialog.
+                         max_px: int = 0, page: int = 0,
+                         crop: str = "", quadrants: bool = False,
+                         document: str = "") -> str:
+    """Экспортирует активный 3D- или 2D-документ (.m3d/.a3d/.cdw/.frw) в чистый растр (PNG/JPG/BMP).
 
-    path       - output file with .png/.jpg/.bmp extension (absolute).
-    view       - 3D only: iso, dim, front, back, top, bottom, left, right, current.
-    fit        - zoom-to-fit before export.
-    scale      - KOMPAS raster scale (default 3.0 for 3D; for 2D scale=1.0 @ resolution dpi).
-    resolution - dpi passed to KOMPAS (default 300; for 2D previews 150-200 is plenty).
-    max_px     - optional max long-side pixels to downscale PNG/JPG after export (0 = keep full).
-    page       - 2D only: 1-based sheet number to export on multi-sheet drawings (0 = sheet 1).
-    document   - optional path or part of name to activate before export.
+    - Для 2D-чертежей/фрагментов: нативный ``ksDocument2D.SaveAsToRasterFormat`` (~60–200 мс, без диалогов).
+    - Для 3D-моделей: устанавливает проекцию, вписывает вид и подтверждает диалог экспорта.
+
+    Параметры:
+    - path       — путь к выходному файлу (.png/.jpg/.bmp/.tif).
+    - view       — только 3D: iso, dim, front, back, top, bottom, left, right, current.
+    - fit        — вписать лист/модель в окно перед экспортом.
+    - scale      — масштаб растра (3.0 для 3D; для 2D по умолчанию 1.0 при заданном resolution dpi).
+    - resolution — разрешение DPI (для 2D-превью достаточно 150–200; для зум-кропа узлов 250–300).
+    - max_px     — максимальный размер длинной стороны в пикселях (0 — без уменьшения).
+    - page       — только 2D: 1-индексированный номер листа многолистового .cdw (0 = лист 1).
+    - crop       — JSON ``[x1, y1, x2, y2]`` в долях 0..1 (обрезка ДО даунскейла для детального
+                   осмотра подшипникового узла, болтов у лап или штампа в 4–8× увеличении).
+    - quadrants  — True: помимо общего листа сохранить 4 увеличенных квадранта с перекрытием
+                   (``*_q1_tl``, ``*_q2_tr``, ``*_q3_bl``, ``*_q4_br``) для детальной визуальной проверки.
+    - document   — опциональный путь или часть имени документа для активации перед экспортом.
     """
     import threading
+    try:
+        crop_box = _parse_crop_box(crop)
+    except Exception as e:
+        return f"Failed: {e}"
     path = os.path.abspath(path)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     ext = os.path.splitext(path)[1].lower()
@@ -1294,7 +1317,7 @@ def kompas_export_raster(path: str, view: str = "current", fit: bool = True,
                 if doc7 is None:
                     return "Failed: no active document."
 
-                # Fast dialog-free native raster export for 2D drawings / fragments
+                # Быстрый нативный экспорт 2D-чертежей и фрагментов без модальных диалогов
                 if doc7.DocumentType in (1, 2):
                     t0 = time.time()
                     doc5 = kompas.ActiveDocument2D()
@@ -1307,7 +1330,7 @@ def kompas_export_raster(path: str, view: str = "current", fit: bool = True,
                     rp.Init()
                     rp.format = fmt_map[ext]
                     rp.colorBPP = 24
-                    rp.colorType = 3  # color
+                    rp.colorType = 3  # цветной режим
                     rp.extResolution = int(resolution)
                     rp.extScale = 1.0 if scale == 3.0 else float(scale)
                     rp.greyScale = False
@@ -1336,19 +1359,47 @@ def kompas_export_raster(path: str, view: str = "current", fit: bool = True,
                     if not ok or not os.path.exists(path):
                         return f"Failed: 2D SaveAsToRasterFormat returned {ok}."
                     dims = ""
+                    extra_files = []
                     try:
                         from PIL import Image
-                        with Image.open(path) as im:
-                            if max_px and max_px > 0 and max(im.width, im.height) > max_px:
-                                im.thumbnail((int(max_px), int(max_px)))
-                                im.save(path)
-                            dims = f"{im.width}x{im.height}, "
+                        with Image.open(path) as im_full:
+                            im_full.load()
+                            w0, h0 = im_full.width, im_full.height
+                            # Если запрошены 4 квадранта — режем полноразмерный растр с перекрытием 55%
+                            if quadrants:
+                                stem, fext = os.path.splitext(path)
+                                q_max = int(max_px) if (max_px and max_px > 0) else 1400
+                                q_defs = [
+                                    ("q1_tl", (0.0, 0.0, 0.55, 0.55)),
+                                    ("q2_tr", (0.45, 0.0, 1.0, 0.55)),
+                                    ("q3_bl", (0.0, 0.45, 0.55, 1.0)),
+                                    ("q4_br", (0.45, 0.45, 1.0, 1.0)),
+                                ]
+                                for q_tag, (qx1, qy1, qx2, qy2) in q_defs:
+                                    q_im = im_full.crop((int(w0 * qx1), int(h0 * qy1), int(w0 * qx2), int(h0 * qy2)))
+                                    if max(q_im.width, q_im.height) > q_max:
+                                        q_im.thumbnail((q_max, q_max))
+                                    qp = f"{stem}_{q_tag}{fext}"
+                                    q_im.save(qp)
+                                    extra_files.append(qp)
+                            # Если задан crop — вырезаем узел ДО даунскейла для максимальной чёткости
+                            out_im = im_full
+                            if crop_box is not None:
+                                x1, y1, x2, y2 = crop_box
+                                out_im = im_full.crop((int(w0 * x1), int(h0 * y1), int(w0 * x2), int(h0 * y2)))
+                            if max_px and max_px > 0 and max(out_im.width, out_im.height) > max_px:
+                                out_im = out_im.copy()
+                                out_im.thumbnail((int(max_px), int(max_px)))
+                            if out_im is not im_full or (max_px and max_px > 0):
+                                out_im.save(path)
+                            dims = f"{out_im.width}x{out_im.height}, "
                     except Exception:
                         pass
                     size = os.path.getsize(path)
+                    q_line = ("\nQuadrants: " + ", ".join(extra_files)) if extra_files else ""
                     return (f"Document: {doc7.PathName or doc7.Name}\n"
                             f"Saved: {path} ({dims}{size} bytes) in {dt:.2f} s\n"
-                            f"Mode: 2D native raster (no dialogs)")
+                            f"Mode: 2D native raster (no dialogs){q_line}")
 
                 # 3D part / assembly
                 v = view.strip().lower()

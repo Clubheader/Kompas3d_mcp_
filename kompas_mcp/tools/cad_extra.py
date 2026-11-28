@@ -22,9 +22,127 @@ CAD_EXTRA_ACTIONS = (
     "embodiments",
     "import_cad",
     "assembly_pattern",
+    "bolt_clearance",
 )
 
 IMPORT_EXTS = (".step", ".stp", ".igs", ".iges", ".x_t", ".x_b", ".stl", ".sat", ".jt")
+
+_FASTENER_KEYWORDS = ("болт", "винт", "гайк", "шпильк", "bolt", "screw", "nut", "stud", "7798", "7805", "11738", "din")
+
+
+def _boxes_overlap_3d(a, b, tol: float = 0.2) -> float:
+    """Возвращает минимальную глубину пересечения двух 3D AABB ``[x0,y0,z0,x1,y1,z1]`` (> 0 если пересекаются)."""
+    ox = min(a[3], b[3]) - max(a[0], b[0])
+    oy = min(a[4], b[4]) - max(a[1], b[1])
+    oz = min(a[5], b[5]) - max(a[2], b[2])
+    m = min(ox, oy, oz)
+    return m if m > tol else 0.0
+
+
+def _part_world_bbox_and_axis(p):
+    """Возвращает мировой AABB ``[x0,y0,z0,x1,y1,z1]`` и ось Z компонента в СК сборки.
+
+    ``IPart7.GetGabarit`` возвращает габарит в локальной СК детали, поэтому все 8 вершин
+    переводим в СК сборки через ``Placement`` (``Origin`` + базис ``AxisX/Y/Z``).
+    """
+    g = p.GetGabarit(True, True)
+    if not (g and g[0]):
+        return None, [0.0, 0.0, 1.0]
+    lx0, ly0, lz0, lx1, ly1, lz1 = [float(v) for v in g[1:7]]
+    ox = oy = oz = 0.0
+    xx, xy, xz = 1.0, 0.0, 0.0
+    yx, yy, yz = 0.0, 1.0, 0.0
+    zx, zy, zz = 0.0, 0.0, 1.0
+    try:
+        pl = p.Placement
+        ok_o, ox, oy, oz = pl.GetOrigin()
+        if not ok_o:
+            ox = oy = oz = 0.0
+        ok_x, a, b, c = pl.GetAxisX()
+        if ok_x:
+            xx, xy, xz = float(a), float(b), float(c)
+        ok_y, a, b, c = pl.GetAxisY()
+        if ok_y:
+            yx, yy, yz = float(a), float(b), float(c)
+        ok_z, a, b, c = pl.GetAxisZ()
+        if ok_z:
+            zx, zy, zz = float(a), float(b), float(c)
+    except Exception:
+        pass
+    wxs, wys, wzs = [], [], []
+    for cx in (lx0, lx1):
+        for cy in (ly0, ly1):
+            for cz in (lz0, lz1):
+                wxs.append(ox + cx * xx + cy * yx + cz * zx)
+                wys.append(oy + cx * xy + cy * yy + cz * zy)
+                wzs.append(oz + cx * xz + cy * yz + cz * zz)
+    return [min(wxs), min(wys), min(wzs), max(wxs), max(wys), max(wzs)], [zx, zy, zz]
+
+
+def evaluate_bolt_clearance(bolts: list, obstacles: list,
+                            extra_pull_mm: float = 10.0,
+                            wrench_margin_mm: float = 3.0) -> dict:
+    """Чистая геометрическая проверка доступа ключа и хода выкручивания крепежа в 3D-сборке.
+
+    Каждый элемент ``bolts``: ``{"name": str, "bbox": [x0,y0,z0,x1,y1,z1], "axis": [ax,ay,az]}``.
+    Для каждого крепежа проверяются ОБА направления вдоль его оси (с отступом 2 мм от торца,
+    чтобы не ложно срабатывать на резьбовой фланец). Если ОБЕ стороны перекрыты корпусом/лапами —
+    крепёж физически невозможно вставить и закрутить (``blocked``).
+    """
+    blocked = []
+    single_side_ok = []
+    both_clear = []
+    for bt in bolts:
+        bx0, by0, bz0, bx1, by1, bz1 = [float(v) for v in bt["bbox"]]
+        dx, dy, dz = bx1 - bx0, by1 - by0, bz1 - bz0
+        ax, ay, az = [float(v) for v in bt.get("axis", [0.0, 0.0, 1.0])]
+        # Определяем доминирующую ось крепежа
+        dom = max((abs(ax), 0), (abs(ay), 1), (abs(az), 2))[1]
+        bolt_len = (dx, dy, dz)[dom]
+        pull = max(bolt_len * 0.8, 15.0) + float(extra_pull_mm)
+        m = float(wrench_margin_mm)
+
+        # Строим две зоны доступа: по +оси и по -оси с зазором 2 мм от габарита болта
+        side_hits = []
+        for sign in (+1, -1):
+            zbox = [bx0 - m, by0 - m, bz0 - m, bx1 + m, by1 + m, bz1 + m]
+            if sign > 0:
+                zbox[dom] = (bx1, by1, bz1)[dom] + 2.0
+                zbox[dom + 3] = zbox[dom] + pull
+            else:
+                zbox[dom + 3] = (bx0, by0, bz0)[dom] - 2.0
+                zbox[dom] = zbox[dom + 3] - pull
+            hits = []
+            for obs in obstacles:
+                ov = _boxes_overlap_3d(zbox, obs["bbox"])
+                if ov > 0:
+                    hits.append({"obstacle": obs["name"], "overlap_mm": round(ov, 2)})
+            side_hits.append(hits)
+
+        plus_hits, minus_hits = side_hits
+        if plus_hits and minus_hits:
+            blocked.append({
+                "fastener": bt["name"],
+                "axis": ("X", "Y", "Z")[dom],
+                "pull_zone_mm": round(pull, 1),
+                "blocked_plus": plus_hits[:3],
+                "blocked_minus": minus_hits[:3],
+                "message": f"Крепёж {bt['name']!r} перекрыт с ОБЕИХ сторон по оси {('X','Y','Z')[dom]} — невозможно вставить/закрутить!",
+            })
+        elif plus_hits or minus_hits:
+            single_side_ok.append(bt["name"])
+        else:
+            both_clear.append(bt["name"])
+
+    return {
+        "ok": len(blocked) == 0,
+        "fasteners_checked": len(bolts),
+        "obstacles_checked": len(obstacles),
+        "blocked_count": len(blocked),
+        "blocked": blocked,
+        "single_side_accessible": len(single_side_ok),
+        "fully_clear": len(both_clear),
+    }
 
 
 def validate_cad_extra_args(action: str, params_json: str):
@@ -60,6 +178,9 @@ def register(mcp, srv):
                              "count": 6, "axis"?: "z"|"x"|"y", "center"?: [0,0,0],
                              "angle_step"?: 60, "dx"?: 20, "dy"?: 0, "dz"?: 0, "rotate_copies"?: true}
                             — размножить компонент в активной сборке (.a3d) по окружности или прямой
+        - bolt_clearance:   {"extra_pull_mm"?: 10, "wrench_margin_mm"?: 3}
+                            — проверить в активной сборке (.a3d), не перекрыт ли доступ ключа и ход
+                              вкручивания крепежа корпусом/лапами/фланцами
         """
         try:
             act, prm = validate_cad_extra_args(action, params)
@@ -306,6 +427,33 @@ def register(mcp, srv):
                             "created": created_names,
                             "ok": len(created_names) == count - 1,
                         }, ensure_ascii=False)
+
+                    if act == "bolt_clearance":
+                        doc7, d3 = srv._active_3d(kompas, app7)
+                        if doc7.DocumentType != 5:
+                            return "Failed: bolt_clearance требует активную сборку (.a3d)."
+                        top = d3.TopPart
+                        parts = top.Parts
+                        bolts, obstacles = [], []
+                        for i in range(parts.Count):
+                            p = parts.Part(i)
+                            nm = str(getattr(p, "Name", "") or f"Part_{i}")
+                            fn = str(getattr(p, "FileName", "") or "")
+                            bbox, ax = _part_world_bbox_and_axis(p)
+                            if bbox is None:
+                                continue
+                            low = (nm + " " + os.path.basename(fn)).lower()
+                            if any(k in low for k in _FASTENER_KEYWORDS):
+                                bolts.append({"name": nm, "bbox": bbox, "axis": ax})
+                            else:
+                                obstacles.append({"name": nm, "bbox": bbox})
+                        res = evaluate_bolt_clearance(
+                            bolts, obstacles,
+                            extra_pull_mm=float(prm.get("extra_pull_mm", 10.0)),
+                            wrench_margin_mm=float(prm.get("wrench_margin_mm", 3.0)),
+                        )
+                        res["document"] = doc7.PathName or doc7.Name
+                        return json.dumps(res, ensure_ascii=False)
             except Exception as e:
                 return f"Failed: {srv.format_error(e)}"
 

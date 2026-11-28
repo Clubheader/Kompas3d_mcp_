@@ -4,6 +4,14 @@ All notable changes are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.1] - 2026-11-28
+
+### Added
+- `audit_2d` action in `kompas_drawing_manage` (`kompas_mcp/tools/audit_2d.py`): automated geometric & ESKD check for missing hole centers (GOST 2.303), dangling contour endpoints, uniform hatches (GOST 2.306), missing `ICutLine` section lines (GOST 2.305), view projection alignment, and text overlaps.
+- High-res zoom `crop` (`[x1, y1, x2, y2]`) and `quadrants=True` (overview + 4 overlapping zoomed quadrants) in `kompas_export_raster`.
+- 3D DFM/DFA `bolt_clearance` action in `kompas_cad_extra` with world-space placement AABB transforms to catch fasteners blocked by housing walls/feet.
+- `kompas-mechanical-design` skill covering parametric 2D Single-Source-of-Truth workflow, DFM/DFA collectability gates, full 7-category mechanical/automotive checklist, and mandatory `audit_2d` + zoomed crop verification.
+
 ## [0.3.0] - 2026-11-27
 
 ### Added
