@@ -14,7 +14,9 @@
 - ``hatch_conflicts``      — одинаковый угол и шаг у всех/соседних штриховок в разрезе (ГОСТ 2.306);
 - ``missing_cut_lines``    — есть заголовки разрезов ``А-А`` / ``Б-Б``, но отсутствуют линии разрезов ``ICutLine`` (ГОСТ 2.305);
 - ``projection_alignment`` — рассогласование проекционной связи между видами по X или Y;
-- ``text_overlaps``        — слишком близкие подписи/полки, склонные к наложению.
+- ``text_overlaps``        — слишком близкие подписи/полки, склонные к наложению;
+- ``contour_crossings``    — строго внутренние X-пересечения основных линий (признак 2D-коллизии
+                             деталей: болт сквозь корпус, шестерня в стенке, необрезанный задний план).
 """
 import math
 import re
@@ -73,12 +75,45 @@ def _rect_to_segments(x: float, y: float, w: float, h: float, angle_deg: float =
     ]
 
 
+def _strict_seg_crossing(s1, s2, end_margin: float = 0.8):
+    """Возвращает точку ``(px, py)`` строго внутреннего X-пересечения двух отрезков или ``None``.
+
+    Пересечение засчитывается только если оно отстоит минимум на ``end_margin`` мм
+    от всех 4 концов (исключает нормальные L- и T-стыки) и угол между отрезками >= 10°.
+    """
+    x1, y1, x2, y2 = s1
+    x3, y3, x4, y4 = s2
+    # Быстрый отсев по AABB
+    if max(x1, x2) < min(x3, x4) or max(x3, x4) < min(x1, x2):
+        return None
+    if max(y1, y2) < min(y3, y4) or max(y3, y4) < min(y1, y2):
+        return None
+    dx1, dy1 = x2 - x1, y2 - y1
+    dx2, dy2 = x4 - x3, y4 - y3
+    l1 = math.hypot(dx1, dy1)
+    l2 = math.hypot(dx2, dy2)
+    if l1 < 2.0 * end_margin or l2 < 2.0 * end_margin:
+        return None
+    denom = dx1 * dy2 - dy1 * dx2
+    # Исключаем почти параллельные линии (sin(theta) < sin(10°) ≈ 0.1736)
+    if abs(denom) < 0.1736 * l1 * l2:
+        return None
+    t = ((x3 - x1) * dy2 - (y3 - y1) * dx2) / denom
+    u = ((x3 - x1) * dy1 - (y3 - y1) * dx1) / denom
+    if not (0.0 < t < 1.0 and 0.0 < u < 1.0):
+        return None
+    if min(t * l1, (1.0 - t) * l1, u * l2, (1.0 - u) * l2) < end_margin:
+        return None
+    return (x1 + t * dx1, y1 + t * dy1)
+
+
 def evaluate_2d_facts(facts: dict) -> dict:
     """Анализирует собранные факты 2D-чертежа и возвращает структурированный отчёт аудита."""
     errors = []
     warnings = []
     missing_centers = []
     dangling_endpoints = []
+    contour_crossings = []
     hatch_issues = []
     text_overlaps = []
     section_titles_found = []
@@ -189,6 +224,27 @@ def evaluate_2d_facts(facts: dict) -> dict:
                     if not connected:
                         dangling_endpoints.append({"view": vnum, "x": round(px, 2), "y": round(py, 2)})
 
+            # 2b. Детектор 2D-коллизий: строго внутренние X-пересечения основных линий
+            checked_pairs = set()
+            seen_cross = []
+            for bucket in grid.values():
+                if len(bucket) > 80:
+                    continue
+                for bi in range(len(bucket)):
+                    si = bucket[bi]
+                    for bj in range(bi + 1, len(bucket)):
+                        sj = bucket[bj]
+                        pair = (si, sj) if si < sj else (sj, si)
+                        if pair in checked_pairs:
+                            continue
+                        checked_pairs.add(pair)
+                        pt = _strict_seg_crossing(main_segs[si], main_segs[sj])
+                        if pt is not None:
+                            px, py = pt
+                            if not any(math.hypot(px - cx, py - cy) < 1.0 for cx, cy in seen_cross):
+                                seen_cross.append((px, py))
+                                contour_crossings.append({"view": vnum, "x": round(px, 2), "y": round(py, 2)})
+
         # 3. Проверка разнообразия штриховок в разрезе (ГОСТ 2.306)
         total_hatches += len(hatches)
         if len(hatches) >= 3:
@@ -274,6 +330,16 @@ def evaluate_2d_facts(facts: dict) -> dict:
             ),
             "samples": dangling_endpoints[:15],
         })
+    if contour_crossings:
+        warnings.append({
+            "code": "A07_CONTOUR_CROSSINGS",
+            "count": len(contour_crossings),
+            "message": (
+                f"Найдено {len(contour_crossings)} X-пересечений основных линий — вероятные 2D-коллизии "
+                "деталей (болт сквозь корпус, шестерня в стенке, прокладка в проёме или необрезанный задний план)."
+            ),
+            "samples": contour_crossings[:15],
+        })
     for hi in hatch_issues:
         warnings.append({"code": "A03_UNIFORM_HATCH", **hi})
     for ai in alignment_issues:
@@ -297,6 +363,7 @@ def evaluate_2d_facts(facts: dict) -> dict:
             "circles_checked": total_circles,
             "missing_centers": len(missing_centers),
             "dangling_endpoints": len(dangling_endpoints),
+            "contour_crossings": len(contour_crossings),
             "hatches": total_hatches,
             "cut_lines": total_cut_lines,
             "section_titles": section_titles_found,

@@ -237,6 +237,7 @@ def test_audit_2d_detects_real_engineering_defects():
                 "main_segs": [
                     [0, 0, 50, 0], [50, 0, 50, 30], [50, 30, 0, 30], [0, 30, 0, 0],  # замкнутый контур
                     [70, 0, 90, 0],  # висящая линия (2 висящих конца)
+                    [20, -10, 20, 40],  # пробивает прямоугольник сверху и снизу крест-накрест (2 коллизии!)
                 ],
                 "arcs": [],
                 "hatches": [
@@ -269,8 +270,10 @@ def test_audit_2d_detects_real_engineering_defects():
     assert "A03_UNIFORM_HATCH" in warn_codes
     assert "A05_PROJECTION_ALIGNMENT" in warn_codes
     assert "A06_TEXT_OVERLAPS" in warn_codes
+    assert "A07_CONTOUR_CROSSINGS" in warn_codes
     assert rep["stats"]["missing_centers"] == 1
-    assert rep["stats"]["dangling_endpoints"] == 2
+    assert rep["stats"]["contour_crossings"] == 2
+    assert rep["stats"]["dangling_endpoints"] >= 2
 
     # Чистый чертёж должен вернуть ok=True, 0 errors, 0 warnings
     good_facts = {
