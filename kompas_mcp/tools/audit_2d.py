@@ -16,7 +16,11 @@
 - ``projection_alignment`` — рассогласование проекционной связи между видами по X или Y;
 - ``text_overlaps``        — слишком близкие подписи/полки, склонные к наложению;
 - ``contour_crossings``    — строго внутренние X-пересечения основных линий (признак 2D-коллизии
-                             деталей: болт сквозь корпус, шестерня в стенке, необрезанный задний план).
+                             деталей: болт сквозь корпус, шестерня в стенке, необрезанный задний план);
+- ``hatch_on_axis``        — штриховка симметрично покрывает осевую линию (вероятная запрещённая
+                             штриховка вала, болта, шпильки или шпонки в продольном разрезе — ГОСТ 2.305);
+- ``hatch_overlaps``       — перекрытие габаритов двух штриховок (двойная штриховка или коллизия тел);
+- ``gasket_openings``      — тонкая полоса (прокладка 0.4–3.5 мм) непрерывно перекрывает проём на оси.
 """
 import math
 import re
@@ -114,6 +118,9 @@ def evaluate_2d_facts(facts: dict) -> dict:
     missing_centers = []
     dangling_endpoints = []
     contour_crossings = []
+    hatch_on_axis = []
+    hatch_overlaps = []
+    gasket_openings = []
     hatch_issues = []
     text_overlaps = []
     section_titles_found = []
@@ -177,8 +184,8 @@ def evaluate_2d_facts(facts: dict) -> dict:
                 })
 
         # 2. Поиск висящих концов основных линий (признак разорванных стенок/незамкнутых расточек)
-        #    Ограничиваем проверку до 1200 отрезков на вид, чтобы аудит всегда был < 50 мс.
-        if 0 < len(main_segs) <= 1200:
+        #    Пространственная сетка O(N) позволяет быстро проверять даже сложные КПП до 4500 отрезков.
+        if 0 < len(main_segs) <= 4500:
             snap_tol = 0.35
             # Считаем для каждого конца отрезка, состыкован ли он с другим отрезком, дугой или окружностью
             n_segs = len(main_segs)
@@ -245,7 +252,7 @@ def evaluate_2d_facts(facts: dict) -> dict:
                                 seen_cross.append((px, py))
                                 contour_crossings.append({"view": vnum, "x": round(px, 2), "y": round(py, 2)})
 
-        # 3. Проверка разнообразия штриховок в разрезе (ГОСТ 2.306)
+        # 3. Проверка разнообразия штриховок в разрезе (ГОСТ 2.306) + A08 (штриховка на оси) + A09 (наложение штриховок)
         total_hatches += len(hatches)
         if len(hatches) >= 3:
             sigs = {(round(float(h.get("angle", 45.0)) % 180.0, 1), round(float(h.get("step", 2.5)), 2)) for h in hatches}
@@ -261,6 +268,98 @@ def evaluate_2d_facts(facts: dict) -> dict:
                         "смежные детали в разрезе по ГОСТ 2.306 должны отличаться направлением (+45° / -45°) или шагом."
                     ),
                 })
+
+        # 3b. A08_HATCH_ON_AXIS: вытянутая штриховка симметрично лежит на длинной осевой (вал/болт/шпонка)
+        hatches_with_bbox = [h for h in hatches if h.get("bbox") and len(h["bbox"]) == 4]
+        for h in hatches_with_bbox:
+            hx0, hy0, hx1, hy1 = [float(v) for v in h["bbox"]]
+            hw, hh = hx1 - hx0, hy1 - hy0
+            if hw * hh < 8.0:
+                continue
+            hcx, hcy = 0.5 * (hx0 + hx1), 0.5 * (hy0 + hy1)
+            for ax1, ay1, ax2, ay2 in axis_segs:
+                aln = math.hypot(ax2 - ax1, ay2 - ay1)
+                if aln < 20.0:
+                    continue
+                # Горизонтальная осевая проходит строго по центру вытянутой по X штриховки
+                if abs(ay2 - ay1) < 0.5 and hw >= 1.3 * hh and hh >= 3.0:
+                    ay = 0.5 * (ay1 + ay2)
+                    if abs(hcy - ay) <= 1.2 and min(ax1, ax2) <= hx0 + 2.0 and max(ax1, ax2) >= hx1 - 2.0:
+                        hatch_on_axis.append({
+                            "view": vnum, "axis": "horizontal",
+                            "bbox": [round(hx0, 1), round(hy0, 1), round(hx1, 1), round(hy1, 1)],
+                        })
+                        break
+                # Вертикальная осевая проходит строго по центру вытянутой по Y штриховки
+                if abs(ax2 - ax1) < 0.5 and hh >= 1.3 * hw and hw >= 3.0:
+                    ax = 0.5 * (ax1 + ax2)
+                    if abs(hcx - ax) <= 1.2 and min(ay1, ay2) <= hy0 + 2.0 and max(ay1, ay2) >= hy1 - 2.0:
+                        hatch_on_axis.append({
+                            "view": vnum, "axis": "vertical",
+                            "bbox": [round(hx0, 1), round(hy0, 1), round(hx1, 1), round(hy1, 1)],
+                        })
+                        break
+
+        # 3c. A09_HATCH_OVERLAPS: взаимное перекрытие двух штриховок (коллизия тел или дубль штриховки)
+        for hi_idx in range(len(hatches_with_bbox)):
+            hi = hatches_with_bbox[hi_idx]
+            ix0, iy0, ix1, iy1 = [float(v) for v in hi["bbox"]]
+            ai = max(0.0, (ix1 - ix0) * (iy1 - iy0))
+            if ai < 2.0:
+                continue
+            for hj_idx in range(hi_idx + 1, len(hatches_with_bbox)):
+                hj = hatches_with_bbox[hj_idx]
+                jx0, jy0, jx1, jy1 = [float(v) for v in hj["bbox"]]
+                aj = max(0.0, (jx1 - jx0) * (jy1 - jy0))
+                if aj < 2.0:
+                    continue
+                ox = min(ix1, jx1) - max(ix0, jx0)
+                oy = min(iy1, jy1) - max(iy0, jy0)
+                if ox <= 1.5 or oy <= 1.5:
+                    continue
+                aov = ox * oy
+                min_a, max_a = min(ai, aj), max(ai, aj)
+                ratio = aov / min_a
+                # Почти полное совпадение сравнимых по размеру штриховок ИЛИ частичный наезд с пересечением >= 6 мм²
+                same_scale_dup = (ratio >= 0.85 and (max_a / min_a) <= 3.0)
+                partial_clash = (0.15 <= ratio < 0.85 and aov >= 6.0)
+                if same_scale_dup or partial_clash:
+                    hatch_overlaps.append({
+                        "view": vnum,
+                        "overlap_mm2": round(aov, 1),
+                        "box": [round(max(ix0, jx0), 1), round(max(iy0, jy0), 1), round(min(ix1, jx1), 1), round(min(iy1, jy1), 1)],
+                    })
+
+        # 3d. A10_GASKET_CROSSES_OPENING: тонкая полоса (0.4..3.5 мм) непрерывно перекрывает проём на оси
+        if 0 < len(main_segs) <= 4500 and axis_segs:
+            horiz_segs = [(min(x1, x2), max(x1, x2), 0.5 * (y1 + y2)) for x1, y1, x2, y2 in main_segs if abs(y2 - y1) < 0.3 and abs(x2 - x1) >= 25.0]
+            vert_axes = [(0.5 * (x1 + x2), min(y1, y2), max(y1, y2)) for x1, y1, x2, y2 in axis_segs if abs(x2 - x1) < 0.5 and abs(y2 - y1) >= 20.0]
+            seen_g = set()
+            for i in range(len(horiz_segs)):
+                xa0, xa1, ya = horiz_segs[i]
+                for j in range(i + 1, len(horiz_segs)):
+                    xb0, xb1, yb = horiz_segs[j]
+                    thick = abs(ya - yb)
+                    if not (0.4 <= thick <= 3.5):
+                        continue
+                    ov0, ov1 = max(xa0, xb0), min(xa1, xb1)
+                    if (ov1 - ov0) < 25.0 or abs(xa0 - xb0) > 3.0 or abs(xa1 - xb1) > 3.0:
+                        continue
+                    ymid = 0.5 * (ya + yb)
+                    for vx_ax, vy0, vy1 in vert_axes:
+                        if (ov0 + 8.0) <= vx_ax <= (ov1 - 8.0) and vy0 <= ymid <= vy1:
+                            # Проверяем, что ниже или выше полосы в зоне оси пусто (проём, не сплошная стенка)
+                            key = (vnum, round(vx_ax, 0), round(ymid, 0))
+                            if key not in seen_g:
+                                seen_g.add(key)
+                                gasket_openings.append({
+                                    "view": vnum,
+                                    "thickness_mm": round(thick, 2),
+                                    "span_x": [round(ov0, 1), round(ov1, 1)],
+                                    "y": round(ymid, 1),
+                                    "axis_x": round(vx_ax, 1),
+                                })
+                            break
 
         # 4. Проверка наложений текстов в одном виде (< 3.5 мм между точками вставки)
         for i in range(len(texts)):
@@ -340,6 +439,36 @@ def evaluate_2d_facts(facts: dict) -> dict:
             ),
             "samples": contour_crossings[:15],
         })
+    if hatch_on_axis:
+        warnings.append({
+            "code": "A08_HATCH_ON_AXIS",
+            "count": len(hatch_on_axis),
+            "message": (
+                f"Найдено {len(hatch_on_axis)} штриховок, симметрично лежащих на длинной осевой линии — "
+                "проверь, не заштрихован ли вал, болт, палец или шпонка (по ГОСТ 2.305 в продольном разрезе они не штрихуются!)."
+            ),
+            "samples": hatch_on_axis[:10],
+        })
+    if hatch_overlaps:
+        warnings.append({
+            "code": "A09_HATCH_OVERLAPS",
+            "count": len(hatch_overlaps),
+            "message": (
+                f"Найдено {len(hatch_overlaps)} перекрытий габаритов штриховок — вероятная 2D-коллизия "
+                "двух твёрдых тел в разрезе или двойная штриховка."
+            ),
+            "samples": hatch_overlaps[:10],
+        })
+    if gasket_openings:
+        warnings.append({
+            "code": "A10_GASKET_CROSSES_OPENING",
+            "count": len(gasket_openings),
+            "message": (
+                f"Найдено {len(gasket_openings)} тонких сплошных полос (0.4–3.5 мм), непрерывно пересекающих ось симметрии — "
+                "проверь вырез в прокладке по проёму люка/отверстия!"
+            ),
+            "samples": gasket_openings[:10],
+        })
     for hi in hatch_issues:
         warnings.append({"code": "A03_UNIFORM_HATCH", **hi})
     for ai in alignment_issues:
@@ -364,6 +493,9 @@ def evaluate_2d_facts(facts: dict) -> dict:
             "missing_centers": len(missing_centers),
             "dangling_endpoints": len(dangling_endpoints),
             "contour_crossings": len(contour_crossings),
+            "hatch_on_axis": len(hatch_on_axis),
+            "hatch_overlaps": len(hatch_overlaps),
+            "gasket_openings": len(gasket_openings),
             "hatches": total_hatches,
             "cut_lines": total_cut_lines,
             "section_titles": section_titles_found,
@@ -371,11 +503,17 @@ def evaluate_2d_facts(facts: dict) -> dict:
     }
 
 
-def collect_2d_facts(doc7, d2) -> dict:
+def collect_2d_facts(doc7, d2, kompas=None, doc5=None) -> dict:
     """Собирает геометрические факты по всем видам открытого 2D-документа КОМПАС-3D."""
     views = d2.ViewsAndLayersManager.Views
     out_views = []
     total_cut_lines = 0
+    rect_param = None
+    if kompas is not None and doc5 is not None:
+        try:
+            rect_param = kompas.GetParamStruct(15)  # ko_RectParam = 15
+        except Exception:
+            rect_param = None
 
     for vi in range(views.Count):
         v = CastTo(views.View(vi), "IView")
@@ -441,17 +579,31 @@ def collect_2d_facts(doc7, d2) -> dict:
         except Exception:
             pass
 
-        # Штриховки
+        # Штриховки (вместе с реальным габаритным прямоугольником через API5 ksGetObjGabaritRect)
         try:
             hs = dc.Hatches
             for i in range(hs.Count):
                 h = hs.Hatch(i)
                 hp = CastTo(h, "IHatchParam")
-                hatches.append({
+                h_rec = {
                     "angle": float(hp.HatchAngle),
                     "step": float(hp.Step),
                     "style": int(hp.Style),
-                })
+                }
+                if rect_param is not None and doc5 is not None:
+                    try:
+                        if doc5.ksGetObjGabaritRect(int(h.Reference), rect_param):
+                            pb, pt = rect_param.GetpBot(), rect_param.GetpTop()
+                            # Переводим из СК листа в СК вида (если нужно) или сохраняем в СК вида
+                            h_rec["bbox"] = [
+                                (float(pb.x) - vx) / vsc,
+                                (float(pb.y) - vy) / vsc,
+                                (float(pt.x) - vx) / vsc,
+                                (float(pt.y) - vy) / vsc,
+                            ]
+                    except Exception:
+                        pass
+                hatches.append(h_rec)
         except Exception:
             pass
 

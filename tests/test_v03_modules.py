@@ -152,6 +152,25 @@ def test_kompas_gost_all_actions():
     srch = json.loads(fn("search", '{"query": "ОСТ 37", "domain": "Автомобилестроение"}'))
     assert srch["count"] >= 2
 
+    # 9. Новые расчёты: зубчатая передача, шлицы, сварка, пружина, ЕСКД-условности
+    gr = json.loads(fn("gear", '{"m": 2.5, "z1": 20, "z2": 44, "beta_deg": 15}'))
+    assert gr["ratio_u"] == 2.2 and gr["center_distance_aw_mm"] > 80.0
+    assert "1-й ряд" in gr["module_gost_9563"]
+
+    sp_inv = json.loads(fn("splines", '{"kind": "involute", "d_nom": 40, "m": 2.0}'))
+    assert "6033" in sp_inv["standard"] and sp_inv["z"] >= 16
+    sp_str = json.loads(fn("splines", '{"kind": "straight", "d_nom": 32}'))
+    assert "1139" in sp_str["standard"] and sp_str["z"] == 8
+
+    wd = json.loads(fn("weld", '{"joint": "T3", "thickness": 6, "process": "mig"}'))
+    assert wd["standard"] == "ГОСТ 14771-76" and "Т3" in wd["eskd_callout"]
+
+    spr = json.loads(fn("spring", '{"d_wire": 3.0, "D_mean": 21.0, "n_active": 8}'))
+    assert spr["index_c"] == 7.0 and spr["index_ok"] is True and spr["stiffness_N_per_mm"] > 5.0
+
+    conv = json.loads(fn("eskd_conventions", '{"topic": "gasket"}'))
+    assert conv["count"] >= 1 and "gasket_and_seal" in conv["items"]
+
     # Ошибки валидации
     with pytest.raises(ValueError):
         gost.validate_gost_args("unknown", "{}")
@@ -293,3 +312,43 @@ def test_audit_2d_detects_real_engineering_defects():
     }
     rep_good = audit_2d.evaluate_2d_facts(good_facts)
     assert rep_good["ok"] is True and rep_good["errors_count"] == 0 and rep_good["warnings_count"] == 0
+
+
+def test_audit_2d_a08_a09_a10_detectors():
+    from kompas_mcp.tools import audit_2d
+
+    facts = {
+        "document": "gasket_and_shaft.cdw",
+        "total_cut_lines": 1,
+        "views": [{
+            "number": 1, "name": "А-А", "x": 100.0, "y": 150.0, "scale": 1.0,
+            "bbox_sheet": [0, 0, 200, 200],
+            "circles": [],
+            "axis_segs": [
+                [0.0, 50.0, 120.0, 50.0],   # длинная горизонтальная ось вала
+                [60.0, 0.0, 60.0, 140.0],   # длинная вертикальная ось симметрии люка
+            ],
+            "centre_markers": [],
+            "main_segs": [
+                # Тонкая сплошная прокладка толщиной 2 мм непрерывно перечёркивает ось люка x=60
+                [20.0, 100.0, 100.0, 100.0],
+                [20.0, 102.0, 100.0, 102.0],
+            ],
+            "arcs": [],
+            "hatches": [
+                # Штриховка по оси вала (y: 42..58, центр на y=50, длина 80 >> ширина 16) -> A08!
+                {"angle": 45.0, "step": 2.5, "bbox": [10.0, 42.0, 90.0, 58.0]},
+                # Перекрывающаяся вторая штриховка (частичный наезд > 6 мм²) -> A09!
+                {"angle": 135.0, "step": 3.0, "bbox": [50.0, 45.0, 100.0, 75.0]},
+            ],
+            "texts": [],
+        }],
+    }
+    rep = audit_2d.evaluate_2d_facts(facts)
+    warn_codes = {w["code"] for w in rep["warnings"]}
+    assert "A08_HATCH_ON_AXIS" in warn_codes
+    assert "A09_HATCH_OVERLAPS" in warn_codes
+    assert "A10_GASKET_CROSSES_OPENING" in warn_codes
+    assert rep["stats"]["hatch_on_axis"] == 1
+    assert rep["stats"]["hatch_overlaps"] == 1
+    assert rep["stats"]["gasket_openings"] == 1

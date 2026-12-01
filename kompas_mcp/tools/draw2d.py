@@ -1245,7 +1245,7 @@ def register(mcp, srv):
 
                     if act == "audit_2d":
                         from kompas_mcp.tools import audit_2d as _a2d
-                        facts = _a2d.collect_2d_facts(doc7, d2)
+                        facts = _a2d.collect_2d_facts(doc7, d2, kompas=kompas, doc5=doc5)
                         report = _a2d.evaluate_2d_facts(facts)
                         report["document"] = facts["document"]
                         return json.dumps(report, ensure_ascii=False)

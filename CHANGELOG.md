@@ -4,6 +4,12 @@ All notable changes are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.2] - 2026-11-30
+
+### Added
+- `audit_2d` detectors `A08_HATCH_ON_AXIS` (prohibited hatching across shaft/bolt centerlines per GOST 2.305), `A09_HATCH_OVERLAPS` (2D hatch bounding-box overlaps via API5 `ksGetObjGabaritRect`), and `A10_GASKET_CROSSES_OPENING` (continuous thin gasket strip crossing an opening centerline); raised O(N) grid cap to 4,500 segments per view for complex multi-stage gearboxes.
+- Expanded `kompas_gost` offline engineering database with 5 new calculators/references: `gear` (GOST 9563/16532/1643), `splines` (GOST 6033/1139), `weld` (GOST 14771/5264/2.312), `spring` (GOST 13765/2.401), `eskd_conventions` (atomic ESKD rules for threads, unhatched parts, gaskets/seals, bearings, gear mesh, keys), plus automotive steels/bronzes (`09Г2С`, `60С2А`, `51ХФА`, `БрОЦС5-5-5`, `БрАЖ9-4`) and 9 additional GOST/OST standards.
+
 ## [0.3.1] - 2026-11-28
 
 ### Added

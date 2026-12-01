@@ -13,6 +13,7 @@ from kompas_mcp.gost_db import tables as T
 GOST_ACTIONS = (
     "search", "fit", "general_tol", "thread", "keyway",
     "circlip", "bearing_fit", "seal", "roughness", "material",
+    "gear", "splines", "weld", "spring", "eskd_conventions",
 )
 
 
@@ -44,8 +45,13 @@ def register(mcp, srv):
         - circlip:     {"diameter": 30, "kind"?: "shaft"|"bore"} — канавка под стопорное кольцо ГОСТ 13942/13943
         - bearing_fit: {"bearing"?: "6206"|"206", "load_type"?: "light"|"normal"|"heavy", "shaft_d"?: 30} — подшипники и посадки
         - seal:        {"kind"?: "oil_seal"|"oring", "cross_section"?: 3.0} — манжеты ГОСТ 8752 и канавки O-ring ГОСТ 9833
-        - roughness:   {"query"?: "подшипник|сальник|резьба"} — выбор шероховатости ГОСТ 2789
-        - material:    {"query"?: "40Х|ВЧ50|АК7ч|Ц9.хр"} — стали/чугуны/алюминий/термообработка и покрытия ГОСТ 9.306
+        - roughness:        {"query"?: "подшипник|сальник|резьба"} — выбор шероховатости ГОСТ 2789
+        - material:         {"query"?: "40Х|ВЧ50|09Г2С|60С2А|БрАЖ9-4|Ц9.хр"} — стали/чугуны/алюминий/бронзы и покрытия ГОСТ 9.306
+        - gear:             {"m": 2.5, "z1": 20, "z2": 45, "beta_deg"?: 0, "x1"?: 0, "x2"?: 0} — расчёт зубчатой передачи ГОСТ 9563/16532/1643
+        - splines:          {"kind"?: "involute"|"straight", "d_nom": 36, "m"?: 2.0} — шлицы ГОСТ 6033 (автопром) и ГОСТ 1139
+        - weld:             {"joint"?: "T1"|"T3"|"C2"|"C17"|"H1"|"U4", "thickness": 6, "process"?: "mig"|"mma"} — сварные швы ГОСТ 14771/5264/2.312
+        - spring:           {"d_wire": 3.0, "D_mean": 22.0, "n_active": 8} — расчёт винтовой пружины сжатия ГОСТ 13765/2.401
+        - eskd_conventions: {"topic"?: "thread|unhatched|gasket|bearing|gear|splines"} — точные атомарные условности ЕСКД
         """
         try:
             act, prm = validate_gost_args(action, params)
@@ -107,6 +113,46 @@ def register(mcp, srv):
                     if not q or q in f"{k} {v}".lower()
                 }
                 return json.dumps({"materials": mats, "coatings_gost_9_306": coats}, ensure_ascii=False)
+
+            if act == "gear":
+                res = T.calc_gear(
+                    m=float(prm["m"]),
+                    z1=int(prm["z1"]),
+                    z2=int(prm["z2"]),
+                    beta_deg=float(prm.get("beta_deg", 0.0)),
+                    x1=float(prm.get("x1", 0.0)),
+                    x2=float(prm.get("x2", 0.0)),
+                )
+                return json.dumps(res, ensure_ascii=False)
+
+            if act == "splines":
+                res = T.lookup_splines(
+                    kind=str(prm.get("kind", "involute")),
+                    d_nom=float(prm.get("d_nom", 30.0)),
+                    m=float(prm.get("m", 2.0)),
+                )
+                return json.dumps(res, ensure_ascii=False)
+
+            if act == "weld":
+                res = T.lookup_weld(
+                    joint=str(prm.get("joint", "T3")),
+                    thickness_mm=float(prm.get("thickness", 6.0)),
+                    process=str(prm.get("process", "mig")),
+                )
+                return json.dumps(res, ensure_ascii=False)
+
+            if act == "spring":
+                res = T.calc_spring(
+                    d_wire=float(prm["d_wire"]),
+                    D_mean=float(prm["D_mean"]),
+                    n_active=float(prm["n_active"]),
+                    G_MPa=float(prm.get("G_MPa", 78500.0)),
+                )
+                return json.dumps(res, ensure_ascii=False)
+
+            if act == "eskd_conventions":
+                res = T.lookup_eskd_conventions(str(prm.get("topic", "")))
+                return json.dumps(res, ensure_ascii=False)
         except Exception as e:
             return f"Failed: {e}"
 
