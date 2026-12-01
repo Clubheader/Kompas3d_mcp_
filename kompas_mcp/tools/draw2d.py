@@ -98,7 +98,7 @@ LINE_STYLES = {
 }
 
 DRAW_2D_KINDS = (
-    "line", "circle", "arc", "arc_3pt", "rectangle", "rect",
+    "line", "circle", "center_mark", "arc", "arc_3pt", "rectangle", "rect",
     "polyline", "polygon", "ellipse", "spline", "point", "text",
     "leader", "hatch",
     "linear_dim", "diam_dim", "rad_dim", "angle_dim",
@@ -365,6 +365,7 @@ def _style_id(val, default=1) -> int:
 _REQUIRED_2D_KEYS = {
     "line": ("x1", "y1", "x2", "y2"),
     "circle": ("xc", "yc", "r"),
+    "center_mark": ("xc", "yc", "r"),
     "arc": ("xc", "yc", "r", "a1", "a2"),
     "arc_3pt": ("x1", "y1", "x2", "y2", "x3", "y3"),
     "rectangle": ("x", "y", "w", "h"),
@@ -384,6 +385,55 @@ _REQUIRED_2D_KEYS = {
 }
 
 
+def _validate_hatch_contour(spec, label: str) -> None:
+    """Проверяет формат одного контура штриховки (внешнего или выреза из ``holes``)."""
+    if isinstance(spec, dict):
+        if "circle" in spec:
+            c = spec["circle"]
+            if not isinstance(c, (list, tuple)) or len(c) != 3 or float(c[2]) <= 0:
+                raise ValueError(f"{label}: circle должен быть [xc, yc, r] с r > 0.")
+            return
+        if "rect" in spec:
+            rc = spec["rect"]
+            if not isinstance(rc, (list, tuple)) or len(rc) != 4 or abs(float(rc[2])) <= 0 or abs(float(rc[3])) <= 0:
+                raise ValueError(f"{label}: rect должен быть [x, y, w, h] с ненулевыми w и h.")
+            return
+        if "points" in spec:
+            pts = spec["points"]
+            if not isinstance(pts, list) or len(pts) < 3:
+                raise ValueError(f"{label}: points должен содержать >= 3 точек [[x,y],...].")
+            return
+        raise ValueError(f"{label}: нужен ключ 'points' ([[x,y],...]), 'rect' ([x,y,w,h]) или 'circle' ([xc,yc,r]).")
+    if isinstance(spec, list) and len(spec) >= 3 and isinstance(spec[0], (list, tuple)):
+        return
+    raise ValueError(f"{label}: ожидался список точек [[x,y],...] либо объект {{'rect'|'circle'|'points': ...}}.")
+
+
+def _build_hatch_boundary(dc, spec, bnd_style: int):
+    """Создаёт 2D-границу штриховки (окружность или замкнутую полилинию) по описанию контура."""
+    if isinstance(spec, dict) and "circle" in spec:
+        c = spec["circle"]
+        bnd = dc.Circles.Add()
+        bnd.Xc, bnd.Yc, bnd.Radius = float(c[0]), float(c[1]), float(c[2])
+        bnd.Style = bnd_style
+        bnd.Update()
+        return bnd
+    if isinstance(spec, dict) and "rect" in spec:
+        rx, ry, rw, rh = [float(v) for v in spec["rect"]]
+        pts = [[rx, ry], [rx + rw, ry], [rx + rw, ry + rh], [rx, ry + rh]]
+    elif isinstance(spec, dict) and "points" in spec:
+        pts = [[float(p[0]), float(p[1])] for p in spec["points"]]
+    else:
+        pts = [[float(p[0]), float(p[1])] for p in spec]
+    bnd = CastTo(dc.PolyLines2D.Add(), "IPolyLine2D")
+    bnd.Closed = True
+    bnd.Style = bnd_style
+    for px, py in pts:
+        bnd.AddPoint(-1, px, py)
+    bnd.Update()
+    return bnd
+
+
 def validate_draw_2d_args(primitives: str):
     items = json.loads(primitives) if isinstance(primitives, str) else primitives
     if isinstance(items, dict):
@@ -399,8 +449,13 @@ def validate_draw_2d_args(primitives: str):
         miss = [k for k in _REQUIRED_2D_KEYS[t] if k not in it]
         if miss:
             raise ValueError(f"элемент {i} ({t}): отсутствуют обязательные ключи: {', '.join(miss)}.")
-        if t == "hatch" and "points" not in it and "circle" not in it:
-            raise ValueError(f"элемент {i} (hatch): нужен ключ 'points' ([[x,y],...]) или 'circle' ([xc,yc,r]).")
+        if t == "hatch":
+            _validate_hatch_contour(it, f"элемент {i} (hatch)")
+            if "holes" in it and it["holes"] is not None:
+                if not isinstance(it["holes"], list):
+                    raise ValueError(f"элемент {i} (hatch): 'holes' должен быть списком внутренних контуров.")
+                for hi, hole in enumerate(it["holes"]):
+                    _validate_hatch_contour(hole, f"элемент {i} (hatch.holes[{hi}])")
         if t == "angle_dim":
             has_pts = all(k in it for k in ("x1", "y1", "x2", "y2"))
             has_angs = all(k in it for k in ("a1", "a2"))
@@ -453,7 +508,9 @@ def register(mcp, srv):
         """Прямое интерактивное 2D-черчение в активном чертеже (.cdw) или фрагменте (.frw).
         primitives: JSON-список (или один объект) примитивов (либо укажи primitives_file — путь к JSON-файлу):
           - {"type":"line", "x1":0,"y1":0,"x2":100,"y2":0, "style"?:"main"|"thin"|"axis"|"dashed"|1}
-          - {"type":"circle", "xc":50,"yc":50,"r":20, "style"?:1}
+          - {"type":"circle", "xc":50,"yc":50,"r":20, "style"?:1, "center"?:false, "center_ext"?:3.0}
+            (center=true сразу строит центровые линии ГОСТ 2.303 стиля 3)
+          - {"type":"center_mark", "xc":50,"yc":50,"r":20, "ext"?:3.0} — отдельный центровой крест стиля 3
           - {"type":"arc", "xc":50,"yc":50,"r":20,"a1":0,"a2":90,"dir"?:1,"style"?:1}
           - {"type":"arc_3pt", "x1":0,"y1":0,"x2":10,"y2":10,"x3":20,"y3":0,"style"?:1}
           - {"type":"rectangle", "x":0,"y":0,"w":100,"h":50,"angle"?:0,"style"?:1}
@@ -465,7 +522,9 @@ def register(mcp, srv):
           - {"type":"text", "x":10,"y":10,"text":"Надпись","height"?:5.0,"angle"?:0,"font"?:"Times New Roman","italic"?:false,"bold"?:false}
             (при наличии греческих букв α, β, ω, Ω… шрифт автоматически переключается на Times New Roman, если font не задан)
           - {"type":"leader", "x0":120,"y0":90,"xt":100,"yt":70,"text":"1","under"?:"...","arrow"?:"arrow"|"dot"|"none","font"?:...,"italic"?:...}
-          - {"type":"hatch", "points":[[0,0],[40,0],[40,20],[0,20]]|"circle":[50,50,15],"angle"?:45,"step"?:2.5,"style"?:0,"keep_boundary"?:false}
+          - {"type":"hatch", "points":[[0,0],[40,0],[40,20],[0,20]]|"rect":[0,0,40,20]|"circle":[50,50,15],
+             "holes"?:[{"rect":[10,0,8,20]},{"circle":[30,10,4]}], "angle"?:45,"step"?:2.5,"style"?:0,"keep_boundary"?:false}
+            (holes — внутренние вырезы под болты/отверстия/пружины, чтобы штриховка их обходила по ЕСКД)
           - {"type":"linear_dim", "x1":0,"y1":0,"x2":100,"y2":0,"x3"?:50,"y3"?:-15,"orientation"?:"parallel"|"horizontal"|"vertical"|0|1|2,"prefix"?:...,"suffix"?:...,"tol_upper"?:...,"tol_lower"?:...,"frame"?:false,"brackets"?:false,"shelf"?:[sx,sy]}
           - {"type":"diam_dim", "xc":50,"yc":50,"r":20,"angle"?:45,"full"?:true,"prefix"?:...,"suffix"?:...,"tol_upper"?:...,"tol_lower"?:...}
           - {"type":"rad_dim", "xc":50,"yc":50,"r":20,"angle"?:45,"from_center"?:true,"shelf"?:[sx,sy],"prefix"?:...,"suffix"?:...}
@@ -534,10 +593,23 @@ def register(mcp, srv):
                             created.append({"i": idx, "type": t, "ref": ref, "ok": ref != 0})
 
                         elif t == "circle":
-                            ref = int(doc5.ksCircle(
-                                float(it["xc"]), float(it["yc"]), float(it["r"]), st,
-                            ))
-                            created.append({"i": idx, "type": t, "ref": ref, "ok": ref != 0})
+                            xc, yc, r = float(it["xc"]), float(it["yc"]), float(it["r"])
+                            ref = int(doc5.ksCircle(xc, yc, r, st))
+                            rec = {"i": idx, "type": t, "ref": ref, "ok": ref != 0}
+                            # Опция center=True: сразу строим центровой крест стиля 3 по ГОСТ 2.303
+                            if it.get("center"):
+                                ext = float(it.get("center_ext", max(2.5, min(6.0, r * 0.18))))
+                                r_h = int(doc5.ksLineSeg(xc - r - ext, yc, xc + r + ext, yc, 3))
+                                r_v = int(doc5.ksLineSeg(xc, yc - r - ext, xc, yc + r + ext, 3))
+                                rec["center_refs"] = [r_h, r_v]
+                            created.append(rec)
+
+                        elif t == "center_mark":
+                            xc, yc, r = float(it["xc"]), float(it["yc"]), float(it["r"])
+                            ext = float(it.get("ext", max(2.5, min(6.0, r * 0.18))))
+                            r_h = int(doc5.ksLineSeg(xc - r - ext, yc, xc + r + ext, yc, 3))
+                            r_v = int(doc5.ksLineSeg(xc, yc - r - ext, xc, yc + r + ext, 3))
+                            created.append({"i": idx, "type": t, "refs": [r_h, r_v], "ok": r_h != 0 and r_v != 0})
 
                         elif t == "arc":
                             ref = int(doc5.ksArcByAngle(
@@ -664,31 +736,24 @@ def register(mcp, srv):
 
                         elif t == "hatch":
                             keep_b = bool(it.get("keep_boundary", False))
-                            if "circle" in it:
-                                c = it["circle"]
-                                bnd = dc.Circles.Add()
-                                bnd.Xc, bnd.Yc, bnd.Radius = float(c[0]), float(c[1]), float(c[2])
-                                bnd.Style = _style_id(it.get("boundary_style", 1))
-                                bnd.Update()
-                            else:
-                                pts = [[float(p[0]), float(p[1])] for p in (it.get("points") or [])]
-                                if len(pts) < 3:
-                                    return f"Failed: hatch (элемент {idx}) требует >= 3 точек контура."
-                                bnd = CastTo(dc.PolyLines2D.Add(), "IPolyLine2D")
-                                bnd.Closed = True
-                                bnd.Style = _style_id(it.get("boundary_style", 1))
-                                for px, py in pts:
-                                    bnd.AddPoint(-1, px, py)
-                                bnd.Update()
+                            bnd_st = _style_id(it.get("boundary_style", 1))
+                            bnds = [_build_hatch_boundary(dc, it, bnd_st)]
+                            # Внутренние вырезы (острова): болты, отверстия, пружины, каналы
+                            holes = it.get("holes") or []
+                            for hole in holes:
+                                bnds.append(_build_hatch_boundary(dc, hole, bnd_st))
                             h = dc.Hatches.Add()
                             hp = CastTo(h, "IHatchParam")
                             hp.Style = int(it.get("style", 0))
                             hp.HatchAngle = float(it.get("angle", 45.0))
                             hp.Step = float(it.get("step", 2.5))
                             bo = CastTo(h, "IBoundariesObject")
-                            bo.AddBoundaries([bnd], not keep_b)
+                            bo.AddBoundaries(bnds, not keep_b)
                             ok = bool(h.Update())
-                            created.append({"i": idx, "type": t, "ref": int(h.Reference), "ok": ok})
+                            created.append({
+                                "i": idx, "type": t, "ref": int(h.Reference),
+                                "holes": len(holes), "ok": ok,
+                            })
 
                         elif t == "point":
                             ref = int(doc5.ksPoint(float(it["x"]), float(it["y"]), int(it.get("style", 0))))

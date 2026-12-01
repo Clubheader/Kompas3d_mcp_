@@ -352,3 +352,75 @@ def test_audit_2d_a08_a09_a10_detectors():
     assert rep["stats"]["hatch_on_axis"] == 1
     assert rep["stats"]["hatch_overlaps"] == 1
     assert rep["stats"]["gasket_openings"] == 1
+
+
+# ---------------------------------------------------------------------------
+# 10. Улучшения v0.3.3: hatch с holes/rect, center_mark, пакетный eskd_symbols, kompas_batch
+# ---------------------------------------------------------------------------
+
+def test_draw2d_v033_hatch_holes_and_center_mark():
+    """Проверяет валидацию hatch с rect/holes, circle с center и center_mark."""
+    from kompas_mcp.tools.draw2d import validate_draw_2d_args
+
+    # Валидный набор: hatch по rect + holes (rect + circle + points), circle с center, center_mark
+    prims = [
+        {
+            "type": "hatch",
+            "rect": [10, 20, 120, 50],
+            "holes": [
+                {"rect": [40, 20, 16, 50]},
+                {"circle": [95, 45, 10]},
+                {"points": [[20, 30], [30, 30], [25, 40]]},
+            ],
+            "angle": 45,
+            "step": 2.5,
+        },
+        {"type": "circle", "xc": 95, "yc": 45, "r": 10, "center": True},
+        {"type": "center_mark", "xc": 50, "yc": 45, "r": 8, "ext": 3.0},
+    ]
+    res = validate_draw_2d_args(json.dumps(prims))
+    assert len(res) == 3
+
+    # Ошибочные случаи
+    with pytest.raises(ValueError):
+        validate_draw_2d_args(json.dumps([{"type": "hatch", "rect": [0, 0, 0, 10]}]))
+    with pytest.raises(ValueError):
+        validate_draw_2d_args(json.dumps([{"type": "hatch", "rect": [0, 0, 50, 20], "holes": [{"circle": [10, 10, -2]}]}]))
+    with pytest.raises(ValueError):
+        validate_draw_2d_args(json.dumps([{"type": "hatch", "rect": [0, 0, 50, 20], "holes": "not-a-list"}]))
+    with pytest.raises(ValueError):
+        validate_draw_2d_args(json.dumps([{"type": "center_mark", "xc": 10, "yc": 20}]))  # нет r
+
+
+def test_eskd_symbols_batch_validation():
+    """Проверяет пакетную валидацию items в kompas_eskd_symbols (явный и плоский форматы)."""
+    from kompas_mcp.tools.eskd_symbols import validate_eskd_batch_items
+
+    batch = [
+        {"action": "position_leader", "params": {"x0": 100, "y0": 120, "xt": 80, "yt": 100, "position": "1"}},
+        {"action": "position_leader", "x0": 100, "y0": 135, "xt": 80, "yt": 110, "position": "2"},
+        {"type": "base", "x": 50, "y": 50, "letter": "А"},
+        {"action": "roughness", "x": 70, "y": 80, "text": "Ra 1,6"},
+    ]
+    parsed = validate_eskd_batch_items(json.dumps(batch))
+    assert len(parsed) == 4
+    assert parsed[0] == ("position_leader", {"x0": 100, "y0": 120, "xt": 80, "yt": 100, "position": "1"})
+    assert parsed[1] == ("position_leader", {"x0": 100, "y0": 135, "xt": 80, "yt": 110, "position": "2"})
+    assert parsed[2] == ("base", {"x": 50, "y": 50, "letter": "А"})
+
+    # Ошибочные случаи
+    with pytest.raises(ValueError):
+        validate_eskd_batch_items("[]")
+    with pytest.raises(ValueError):
+        validate_eskd_batch_items(json.dumps([{"action": "unknown_sym"}]))
+    with pytest.raises(ValueError):
+        validate_eskd_batch_items(json.dumps([{"action": "table", "rows": []}]))
+
+
+def test_batchable_includes_export_raster_and_raised_limit():
+    """Проверяет, что kompas_export_raster разрешён в kompas_batch, а лимит >= 80."""
+    import server
+    assert "kompas_export_raster" in server.BATCHABLE
+    assert "kompas_eskd_symbols" in server.BATCHABLE
+    assert "kompas_draw_2d" in server.BATCHABLE
+    assert server.MAX_BATCH_ACTIONS >= 80

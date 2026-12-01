@@ -4,6 +4,14 @@ All notable changes are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.3] - 2026-12-01
+
+### Added
+- `kompas_draw_2d("hatch")`: added `rect` (`[x, y, w, h]`) contour shorthand and internal cutouts `holes` (`[{"rect": ...}, {"circle": ...}, {"points": ...}]`), verified live in KOMPAS-3D v23 for both interior and edge-touching bolt/hole/spring cutouts so section hatching cleanly avoids unhatched fasteners.
+- `kompas_draw_2d`: added automatic GOST 2.303 style-3 crosshairs via `"center": true` (and optional `center_ext`) on `circle` plus standalone `center_mark` primitive.
+- `kompas_eskd_symbols`: added batch `items` / `items_file` mode (supports both `{"action", "params"}` and flat dicts, `compact=True`) to place 20–50 position leaders, roughness marks, bases, tolerances, cut lines, and tables in a single COM call (~158 ms for 6 mixed symbols).
+- `kompas_batch`: added `kompas_export_raster` to `BATCHABLE` and raised `MAX_BATCH_ACTIONS` from `30` to `80`.
+
 ## [0.3.2] - 2026-11-30
 
 ### Added

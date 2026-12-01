@@ -38,8 +38,8 @@ General rules:
 2D Drawings & Fragments (.cdw / .frw):
 - Create document: `kompas_create_document("drawing")` or `"fragment"`.
 - Sheet setup & management: `kompas_drawing_manage` supports `set_sheet_format` (A0–A5 or `custom` with `width`/`height`, `landscape`/`portrait`, plus sheet layout/оформление: `frameless: true` or `layout_style: "none"|"без рамки"|"gost_first"|"gost_next"|"text_first"|"text_next"|<id>` and optional `layout_library` `.lyt`), `get_sheet_format`, `create_view`, `create_std_views`, `edit_view`, `set_active_view`, `list_views`, `clear_view` (fast batch clear of a view/layer), `audit_2d` (automated check for missing hole centers, dangling contour lines, uniform hatches, missing cut lines, view alignment, text overlaps), `create_layer`, `set_stamp`, `get_stamp`, `set_tech_demand`, `zoom_all`, `export` (.pdf/.dxf/.dwg/.png/.jpg — silent without dialogs).
-- Direct drafting: `kompas_draw_2d` accepts a JSON list (or `primitives_file` path) of: `line`, `circle`, `arc`, `arc_3pt`, `rectangle`, `polyline`, `polygon`, `ellipse`, `spline`, `point`, `text` (supports `font`/`italic`/`bold`, auto-switches to Times New Roman for Greek letters), `leader`, `hatch`, `linear_dim` (`orientation`: `parallel`|`horizontal`|`vertical`, `prefix`/`suffix`/`tol_upper`/`tol_lower`/`frame`/`brackets`/`shelf`), `diam_dim` (`full`: true/false), `rad_dim` (`from_center`: true/false, `shelf`), `angle_dim` (`x1..y2` or `a1`/`a2`). Pass `compact=True` (default) for large drawings and `zoom_all=True` to frame the sheet.
-- ESKD symbols & tables: `kompas_eskd_symbols` adds `roughness`, `spec_roughness`, `tolerance` (GOST 2.308), `base`, `position_leader`, `table`, `cut_line`, `remote_element`.
+- Direct drafting: `kompas_draw_2d` accepts a JSON list (or `primitives_file` path) of: `line`, `circle` (`center`: true auto-draws GOST 2.303 axis crosshairs), `center_mark`, `arc`, `arc_3pt`, `rectangle`, `polyline`, `polygon`, `ellipse`, `spline`, `point`, `text` (supports `font`/`italic`/`bold`, auto-switches to Times New Roman for Greek letters), `leader`, `hatch` (supports `points`|`rect`|`circle` AND `holes` list for clean cutouts around bolts/holes/springs!), `linear_dim` (`orientation`: `parallel`|`horizontal`|`vertical`, `prefix`/`suffix`/`tol_upper`/`tol_lower`/`frame`/`brackets`/`shelf`), `diam_dim` (`full`: true/false), `rad_dim` (`from_center`: true/false, `shelf`), `angle_dim` (`x1..y2` or `a1`/`a2`). Pass `compact=True` (default) for large drawings and `zoom_all=True` to frame the sheet.
+- ESKD symbols & tables: `kompas_eskd_symbols` adds `roughness`, `spec_roughness`, `tolerance` (GOST 2.308), `base`, `position_leader`, `table`, `cut_line`, `remote_element`. Supports BOTH single `(action, params)` AND batch `items`/`items_file` (place 20–50 position leaders/bases/roughness in ONE call!).
 - Fast crisp PNG preview & zoomed node inspection of ANY 2D or 3D document: use `kompas_export_raster(path=..., max_px=1400)` (~200 ms for 2D, no dialogs); pass `crop="[x1,y1,x2,y2]"` (0..1 fractions) or `quadrants=True` to inspect bearings, bolts, and title block at full crisp detail!
 - Saving freeform/schematic `.cdw` drawings without full ESKD lint gate: pass `force=True` to `kompas_save_document(path, force=True)`.
 - For full associative ESKD detail drawings from a 3D `.m3d` part, use `kompas_model_summary` + `kompas_build_drawing`.
@@ -2197,7 +2197,7 @@ def kompas_audit_fasteners(max_items: int = 400) -> str:
 # Batching: a chain of calls in one round trip
 # ---------------------------------------------------------------------------
 
-MAX_BATCH_ACTIONS = 30
+MAX_BATCH_ACTIONS = 80
 MAX_RESULT_CHARS = 1500      # per action, so one chatty step cannot flood the reply
 
 # MCP_TOOL_TIMEOUT is 300 s (client settings). A batch that runs into it
@@ -2949,7 +2949,7 @@ def kompas_bom(document: str = "", flat: bool = False) -> str:
 BATCHABLE = (
     "kompas_status", "kompas_launch", "kompas_create_document", "kompas_open_document",
     "kompas_save_document", "kompas_close_document", "kompas_backup",
-    "kompas_view", "kompas_screenshot", "kompas_measure", "kompas_get_bbox",
+    "kompas_view", "kompas_screenshot", "kompas_export_raster", "kompas_measure", "kompas_get_bbox",
     "kompas_get_tree", "kompas_insert", "kompas_move", "kompas_part_props",
     "kompas_shape", "kompas_audit_fasteners", "kompas_run_job", "kompas_run_script",
     "kompas_check_drawing", "kompas_snapshot", "kompas_place_dimensions",
