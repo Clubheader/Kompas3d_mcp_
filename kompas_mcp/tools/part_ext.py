@@ -254,6 +254,23 @@ def _find_sketch_entity(part, name_or_spec, draw_profile_fn, default_plane="xoy"
     return sk
 
 
+def revolve_needs_axis(profile_spec) -> bool:
+    """Вращению нужна осевая линия в эскизе.
+
+    Если эскиз задаётся списком примитивов и среди них нет {"axis": [x1,y1,x2,y2]},
+    КОМПАС создаёт пустую операцию (замер: base 0 граней, масса 0). Инструмент
+    должен сказать об этом прямо, а не отдавать «операция не построилась».
+    """
+    if isinstance(profile_spec, str):
+        return False                    # готовый эскиз — ось уже может быть внутри
+    prims = profile_spec
+    if isinstance(profile_spec, dict):
+        prims = profile_spec.get("profile")
+    if not isinstance(prims, list):
+        return False
+    return not any(isinstance(p, dict) and "axis" in p for p in prims)
+
+
 def _draw_extended_profile(w, profile, base_draw_fn):
     """Draw sketch profile supporting base primitives + open_poly."""
     n = 0
@@ -1085,6 +1102,9 @@ def register(mcp, srv):
     def kompas_advanced_op(op: str, params: str = "{}", document: str = "") -> str:
         """Продвинутые 3D-операции детали:
         - revolve_boss / revolve_cut: {"profile": [...], "plane"?: "xoy", "offset"?: 0, "angle"?: 360}
+          ВНИМАНИЕ: в эскизе вращения обязательна осевая линия — добавь примитив
+          {"axis": [x1, y1, x2, y2]} к profile, иначе КОМПАС построит пустую операцию
+          (проверено: без оси base даёт 0 граней и массу 0; с осью труба r5..r10/h20 = 4712 мм3)
         - sweep_boss / sweep_cut:     {"profile": {...}|[...]|"Эскиз:1", "path": {...}|[...]|"Эскиз:2"}
         - loft_boss / loft_cut:       {"sections": [{"plane":"xoy","offset":0,"profile":[...]}, ...]}
         - rib:                        {"profile": [...], "plane"?: "xoz", "offset"?: 0, "thickness": 5.0, "symmetric"?: true}
@@ -1121,6 +1141,10 @@ def register(mcp, srv):
                     ok = False
 
                     if o in ("revolve_boss", "revolve_cut"):
+                        if revolve_needs_axis(prm["profile"]):
+                            return ("Failed: для вращения в эскизе нужна осевая линия — добавь "
+                                    'примитив {"axis": [x1, y1, x2, y2]} в profile (координаты в '
+                                    "плоскости эскиза), иначе КОМПАС строит пустую операцию.")
                         sk = _find_sketch_entity(
                             part5,
                             {"plane": prm.get("plane", "xoy"), "offset": prm.get("offset", 0), "profile": prm["profile"]},

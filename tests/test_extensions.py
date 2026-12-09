@@ -568,3 +568,16 @@ def test_gap_note_when_kompas_leaves_lmax_zero():
     assert gap_note(0.0, 0.0, 0.0) == ""
     assert gap_note(30.0, 45.0, 0.0) == ""
     assert gap_note(30.0, 0.0, 2.5) == ""
+
+
+def test_revolve_requires_axis_line():
+    from kompas_mcp.tools.part_ext import revolve_needs_axis
+    # без осевой линии КОМПАС строит пустую операцию -> отказываем заранее
+    assert revolve_needs_axis([{"poly": [[5, 0], [10, 0], [10, 20], [5, 20]]}]) is True
+    assert revolve_needs_axis({"plane": "xoy",
+                               "profile": [{"poly": [[5, 0], [10, 0], [10, 20], [5, 20]]}]}) is True
+    # с осью — строим
+    assert revolve_needs_axis([{"poly": [[5, 0], [10, 0], [10, 20], [5, 20]]},
+                               {"axis": [0, 0, 0, 20]}]) is False
+    # готовый эскиз по имени не проверяем — ось может быть внутри
+    assert revolve_needs_axis("Эскиз:1") is False
