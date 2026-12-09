@@ -1274,6 +1274,150 @@ def register(mcp, srv):
             except Exception as e:
                 return f"Failed: {srv.format_error(e)}"
 
+    @mcp.tool()
+    def kompas_sketch(action: str, target: str = "", primitives: str = "[]",
+                      document: str = "") -> str:
+        """Эскизы детали: посмотреть, прочитать и ПРАВИТЬ существующий эскиз.
+
+        action:
+          - list:  все эскизы детали (имя, плоскость)
+          - read:  содержимое эскиза `target`: число объектов, масса/грани модели
+          - add:   добавить примитивы в эскиз `target` и перестроить модель
+                   primitives — тот же JSON, что profile у kompas_shape:
+                   [{"poly":[[x,y],...]}, {"circle":[x,y,r]}, {"line":[x1,y1,x2,y2]},
+                    {"arc":[xc,yc,r,a1,a2]}, {"axis":[x1,y1,x2,y2]}, {"rect":[x1,y1,x2,y2]}]
+          - clear: удалить все объекты эскиза `target`
+
+        Правка идёт документированным путём ksSketchDefinition.BeginEdit() →
+        ksDocument2D → EndEdit() (справка: kssketchdefinition_beginedit).
+        После add/clear модель перестраивается, масса и число граней сверяются
+        до/после; если эскиз не связан ни с одной операцией — это сообщается,
+        а не выдаётся за успех."""
+        act = (action or "").strip().lower()
+        if act not in ("list", "read", "add", "clear"):
+            return "Failed: action должен быть list | read | add | clear."
+        try:
+            prims = json.loads(primitives) if isinstance(primitives, str) else primitives
+        except Exception as e:
+            return f"Failed: primitives — не JSON: {e}"
+        if act == "add" and not (isinstance(prims, list) and prims):
+            return "Failed: для add нужен непустой список primitives."
+        with srv.com_context():
+            try:
+                kompas, app7 = srv.get_typed_api()
+                with srv._active_guard(app7):
+                    err = srv._activate(app7, document)
+                    if err:
+                        return err
+                    doc7, d3 = srv._active_3d(kompas, app7)
+                    if doc7.DocumentType != 4:
+                        return "Failed: нужна деталь (.m3d)."
+                    doc5 = kompas.ActiveDocument3D()
+                    part5 = doc5.GetPart(-1)
+                    top7 = d3.TopPart
+                    coll = part5.EntityCollection(O3D_EXT["sketch"])
+                    doc_ref = doc7.PathName or doc7.Name
+
+                    if act == "list":
+                        items = []
+                        for i in range(coll.GetCount()):
+                            e = coll.GetByIndex(i)
+                            plane = ""
+                            try:
+                                pl = e.GetDefinition().GetPlane()
+                                plane = (getattr(pl, "name", "") or "")
+                            except Exception:
+                                pass
+                            items.append({"index": i,
+                                          "name": (getattr(e, "name", "") or "").strip(),
+                                          "plane": plane})
+                        return json.dumps({"document": doc_ref, "count": len(items),
+                                           "sketches": items}, ensure_ascii=False)
+
+                    if not target:
+                        return ("Failed: укажи target — имя эскиза "
+                                "(kompas_sketch action='list').")
+                    sk = _find_sketch_entity(part5, target, srv._draw_profile)
+                    sk_name = (getattr(sk, "name", "") or target)
+                    sd = sk.GetDefinition()
+                    m0 = float(top7.Mass)
+                    f0 = part5.EntityCollection(O3D_EXT["face"]).GetCount()
+                    n_before = n_after = None
+
+                    if act == "clear":
+                        # Перечислить объекты эскиза API5 не даёт (нет метода выдачи
+                        # списка), ksDestroyObjects разрушает только составные объекты,
+                        # ksDeleteObj(0) без выделения ничего не делает. Проверенный
+                        # путь: удалить эскиз и создать пустой на той же плоскости
+                        # (замер: DeleteObject=True, эскизов 0 -> 1, окон нет).
+                        plane = sd.GetPlane()
+                        keep_name = (getattr(sk, "name", "") or "Эскиз")
+                        if not bool(doc5.DeleteObject(sk)):
+                            return "Failed: не удалось удалить эскиз."
+                        doc5.RebuildDocument()
+                        ns = part5.NewEntity(O3D_EXT["sketch"])
+                        nd = ns.GetDefinition()
+                        nd.SetPlane(plane)
+                        if not ns.Create():
+                            return ("Failed: эскиз удалён, но новый пустой создать "
+                                    "не удалось — деталь без эскиза.")
+                        ns.name = keep_name
+                        doc5.RebuildDocument()
+                        m1 = float(top7.Mass)
+                        invalid = []
+                        try:
+                            subs = CastTo(top7, "IFeature7").SubFeatures(0, True, True) or []
+                            for f in subs:
+                                f7 = CastTo(f, "IFeature7")
+                                if not bool(f7.Valid):
+                                    invalid.append(f7.Name)
+                        except Exception:
+                            pass
+                        res = {"document": doc_ref, "action": "clear",
+                               "sketch": keep_name, "recreated": True,
+                               "mass": [round(m0, 3), round(m1, 3)],
+                               "invalid_features": invalid}
+                        if invalid:
+                            res["warning"] = ("эскиз очищен; операции, которые его "
+                                              "использовали, стали недействительными")
+                        return json.dumps(res, ensure_ascii=False)
+
+                    w = sd.BeginEdit()
+                    try:
+                        try:
+                            n_before = int(w.ksGetViewObjCount(0))
+                        except Exception:
+                            pass
+                        if act == "add":
+                            _draw_extended_profile(w, prims, srv._draw_profile)
+                        try:
+                            n_after = int(w.ksGetViewObjCount(0))
+                        except Exception:
+                            pass
+                    finally:
+                        sd.EndEdit()
+
+                    if act == "read":
+                        return json.dumps({"document": doc_ref, "sketch": sk_name,
+                                           "objects": n_before,
+                                           "mass_g": round(m0, 3), "faces": f0},
+                                          ensure_ascii=False)
+
+                    doc5.RebuildDocument()
+                    m1 = float(top7.Mass)
+                    f1 = part5.EntityCollection(O3D_EXT["face"]).GetCount()
+                    changed = (abs(m1 - m0) > 1e-6) or (f1 != f0)
+                    res = {"document": doc_ref, "action": act, "sketch": sk_name,
+                           "objects": [n_before, n_after],
+                           "mass": [round(m0, 3), round(m1, 3)], "faces": [f0, f1],
+                           "changed": changed}
+                    if not changed:
+                        res["warning"] = ("эскиз изменён, но модель не перестроилась — "
+                                          "этот эскиз не связан ни с одной операцией")
+                    return json.dumps(res, ensure_ascii=False)
+            except Exception as e:
+                return f"Failed: {srv.format_error(e)}"
+
     return [
         "kompas_part_tree",
         "kompas_topology",
@@ -1283,4 +1427,5 @@ def register(mcp, srv):
         "kompas_shell",
         "kompas_pattern",
         "kompas_advanced_op",
+        "kompas_sketch",
     ]
