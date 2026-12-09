@@ -40,7 +40,7 @@ General rules:
 - Sheet setup & management: `kompas_drawing_manage` supports `set_sheet_format` (A0–A5 or `custom` with `width`/`height`, `landscape`/`portrait`, plus sheet layout/оформление: `frameless: true` or `layout_style: "none"|"без рамки"|"gost_first"|"gost_next"|"text_first"|"text_next"|<id>` and optional `layout_library` `.lyt`), `get_sheet_format`, `create_view`, `create_std_views`, `edit_view`, `set_active_view`, `list_views`, `clear_view` (fast batch clear of a view/layer), `audit_2d` (automated check for missing hole centers, dangling contour lines, uniform hatches, missing cut lines, view alignment, text overlaps), `create_layer`, `set_stamp`, `get_stamp`, `set_tech_demand`, `zoom_all`, `export` (.pdf/.dxf/.dwg/.png/.jpg — silent without dialogs).
 - Direct drafting: `kompas_draw_2d` accepts a JSON list (or `primitives_file` path) of: `line`, `circle` (`center`: true auto-draws GOST 2.303 axis crosshairs), `center_mark`, `arc`, `arc_3pt`, `rectangle`, `polyline`, `polygon`, `ellipse`, `spline`, `point`, `text` (supports `font`/`italic`/`bold`, auto-switches to Times New Roman for Greek letters), `leader`, `hatch` (supports `points`|`rect`|`circle` AND `holes` list for clean cutouts around bolts/holes/springs!), `linear_dim` (`orientation`: `parallel`|`horizontal`|`vertical`, `prefix`/`suffix`/`tol_upper`/`tol_lower`/`frame`/`brackets`/`shelf`), `diam_dim` (`full`: true/false), `rad_dim` (`from_center`: true/false, `shelf`), `angle_dim` (`x1..y2` or `a1`/`a2`). Pass `compact=True` (default) for large drawings and `zoom_all=True` to frame the sheet.
 - ESKD symbols & tables: `kompas_eskd_symbols` adds `roughness`, `spec_roughness`, `tolerance` (GOST 2.308), `base`, `position_leader`, `table`, `cut_line`, `remote_element`. Supports BOTH single `(action, params)` AND batch `items`/`items_file` (place 20–50 position leaders/bases/roughness in ONE call!).
-- Fast crisp PNG preview & zoomed node inspection of ANY 2D or 3D document: use `kompas_export_raster(path=..., max_px=1400)` (~200 ms for 2D, no dialogs); pass `crop="[x1,y1,x2,y2]"` (0..1 fractions) or `quadrants=True` to inspect bearings, bolts, and title block at full crisp detail! On 3D the export panel of v23 is UNTITLED and the server confirms it itself (Enter, WM_CLOSE after 6 s) — never click it manually; if it still fails, use `kompas_view` with a single view.
+- Fast crisp PNG preview & zoomed node inspection of ANY 2D or 3D document: use `kompas_export_raster(path=..., max_px=1400)` (~200 ms for 2D, no dialogs); pass `crop="[x1,y1,x2,y2]"` (0..1 fractions) or `quadrants=True` to inspect bearings, bolts, and title block at full crisp detail! On 3D the native path is documented `ksDocument3D.SaveAsToRasterFormat` — no export panel at all (~0.3 s); the old `SaveAs` + panel watcher (Enter, WM_CLOSE after 6 s) is only a fallback. If export still fails, use `kompas_view` with a single view.
 - Saving freeform/schematic `.cdw` drawings without full ESKD lint gate: pass `force=True` to `kompas_save_document(path, force=True)`.
 - For full associative ESKD detail drawings from a 3D `.m3d` part, use `kompas_model_summary` + `kompas_build_drawing`.
 
@@ -1118,6 +1118,30 @@ RASTER_PANEL_SIZE_MAX = (1500, 1100)
 RASTER_PANEL_CLOSE_AFTER = 6.0
 
 
+def _3d_raster_params(doc5, fmt: int, resolution: int, scale: float):
+    """ksRasterFormatParam для 3D-документа, готовый к тихой записи растра.
+
+    Официальный путь по справке SDK: ``ksDocument3D.RasterFormatParam()`` +
+    ``ksDocument3D.SaveAsToRasterFormat(fileName, rasterPar)``. Поля — по
+    структуре ``RasterFormatParam``: format, colorBPP, colorType,
+    extResolution, extScale, greyScale, onlyThinLine, multiPageOutput,
+    rangeIndex. В отличие от ``SaveAs`` панель «Настройка записи в формат PNG»
+    при этом не открывается.
+    """
+    rp = doc5.RasterFormatParam()
+    rp.Init()
+    rp.format = int(fmt)
+    rp.colorBPP = 24
+    rp.colorType = 3          # цветной режим
+    rp.extResolution = int(resolution)
+    rp.extScale = float(scale)
+    rp.greyScale = False
+    rp.onlyThinLine = False
+    rp.multiPageOutput = False
+    rp.rangeIndex = 0
+    return rp
+
+
 def _raster_dialog_candidates(pid):
     """Visible KOMPAS-owned windows that can be the raster-export panel.
 
@@ -1339,12 +1363,11 @@ def kompas_export_raster(path: str, view: str = "current", fit: bool = True,
     """Экспортирует активный 3D- или 2D-документ (.m3d/.a3d/.cdw/.frw) в чистый растр (PNG/JPG/BMP).
 
     - Для 2D-чертежей/фрагментов: нативный ``ksDocument2D.SaveAsToRasterFormat`` (~60–200 мс, без диалогов).
-    - Для 3D-моделей: устанавливает проекцию, вписывает вид и **сам подтверждает** диалог экспорта.
-      Панель «Настройка записи в формат PNG» в v23 идёт БЕЗ заголовка (ownerdraw, класс
-      ``HwndWrapper``), поэтому подтверждение идёт клавишей Enter, а если панель её игнорирует
-      за 6 с — она закрывается через WM_CLOSE и вызов возвращает ошибку вместо зависания.
-      Руками ничего подтверждать не нужно; при сбое используйте ``kompas_view`` (один вид)
-      или ``kompas_screenshot``.
+    - Для 3D-моделей: документированный тихий путь ``ksDocument3D.SaveAsToRasterFormat``
+      (см. справку SDK: «SaveAsToRasterFormat — сохранить документ в растровом файле»);
+      панель «Настройка записи в формат PNG» при этом НЕ открывается (~0,3 с). Если метод
+      вернёт False (другая сборка КОМПАСа), срабатывает резервный ``SaveAs`` + наблюдатель
+      панели: Enter, а через 6 с — WM_CLOSE, чтобы вызов не зависал.
 
     Параметры:
     - path       — путь к выходному файлу (.png/.jpg/.bmp/.tif).
@@ -1480,26 +1503,35 @@ def kompas_export_raster(path: str, view: str = "current", fit: bool = True,
                         p.SetCurrent()
                 if fit:
                     doc5.ZoomPrevNextOrAll(2)
-                rp = doc5.RasterFormatParam()
-                rp.Init()
-                rp.extScale = float(scale)
-                rp.extResolution = int(resolution)
+                # Документированный путь без панели: ksDocument3D.SaveAsToRasterFormat
+                # (SDK: «SaveAsToRasterFormat - Сохранить документ в растровом файле»,
+                # параметры — ksRasterFormatParam из RasterFormatParam()). На v23
+                # пишет PNG за ~0.3 с, окно «Настройка записи в формат PNG» не появляется.
+                # Старый doc5.SaveAs + наблюдатель панели оставлен только как fallback.
+                rp = _3d_raster_params(doc5, fmt_map[ext], resolution, scale)
                 stop = threading.Event()
                 result = {}
-
-                def watch():
-                    result["dialog"] = _confirm_raster_dialog(stop)
-                th = threading.Thread(target=watch, daemon=True)
-                th.start()
+                mode = "3D native raster (no dialog panel)"
                 t0 = time.time()
                 try:
-                    ok = doc5.SaveAs(path)
-                finally:
-                    stop.set()
-                    th.join(2)
+                    ok = bool(doc5.SaveAsToRasterFormat(path, rp))
+                except Exception as e:
+                    ok = False
+                    result["dialog"] = f"SaveAsToRasterFormat: {format_error(e)}"
+                if not ok or not os.path.exists(path):
+                    def watch():
+                        result["dialog"] = _confirm_raster_dialog(stop)
+                    th = threading.Thread(target=watch, daemon=True)
+                    th.start()
+                    try:
+                        ok = doc5.SaveAs(path)
+                    finally:
+                        stop.set()
+                        th.join(2)
+                    mode = f"3D SaveAs fallback | {result.get('dialog', 'watcher did not report')}"
                 dt = time.time() - t0
                 if not ok or not os.path.exists(path):
-                    return f"Failed: SaveAs returned {ok}; {result.get('dialog', '')}"
+                    return f"Failed: 3D raster export not written ({mode})"
                 dims = ""
                 try:
                     from PIL import Image
@@ -1512,8 +1544,8 @@ def kompas_export_raster(path: str, view: str = "current", fit: bool = True,
                     pass
                 size = os.path.getsize(path)
                 return (f"Document: {doc7.PathName or doc7.Name}\n"
-                        f"Saved: {path} ({dims}{size} bytes) in {dt:.1f} s\n"
-                        f"View: {v} | {result.get('dialog', 'watcher did not report')}")
+                        f"Saved: {path} ({dims}{size} bytes) in {dt:.2f} s\n"
+                        f"View: {v} | {mode}")
         except Exception as e:
             return f"Failed to export raster. {format_error(e)}"
 

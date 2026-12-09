@@ -437,3 +437,23 @@ def test_confirm_raster_dialog_closes_stuck_panel(monkeypatch):
     out = server._confirm_raster_dialog(threading.Event(), timeout=3.0)
     assert "WM_CLOSE" in out
     assert any(msg == 0x10 for _, msg in posted)
+
+
+def test_3d_raster_params_fill_fields():
+    class DummyRP:
+        def __init__(self):
+            self.inited = False
+
+        def Init(self):
+            self.inited = True
+
+    class DummyDoc3D:
+        def RasterFormatParam(self):
+            return DummyRP()
+
+    rp = server._3d_raster_params(DummyDoc3D(), 3, 200, 2.5)
+    assert rp.inited is True
+    assert (rp.format, rp.colorBPP, rp.colorType) == (3, 24, 3)
+    assert (rp.extResolution, rp.extScale) == (200, 2.5)
+    assert rp.greyScale is False and rp.onlyThinLine is False
+    assert rp.multiPageOutput is False and rp.rangeIndex == 0
