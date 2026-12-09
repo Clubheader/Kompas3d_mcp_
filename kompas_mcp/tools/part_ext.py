@@ -60,6 +60,24 @@ HOLE_TYPES = {
     "conic": 4,        # ksHTConic
 }
 
+
+def hole_end_face(prm: dict) -> tuple:
+    """Дно глухого отверстия: (ksEndFaceTypeEnum, угол).
+
+    ksEndFaceTypeEnum: 0 = плоское, 1 = коническое, 2 = сферическое.
+    Задаём ВСЕГДА явно: умолчание КОМПАСа — коническое дно 118° (проверено
+    замером массы: к расчётному цилиндру добавляется конус πr²·(r/tg59°)/3),
+    а зависеть от умолчаний сборки нельзя — иначе масса «плывёт».
+    Приоритет: prm["end_angle"] (угол конуса) > prm["end_face"]="flat" → (0, 0.0)
+    > по умолчанию (1, 118.0) — как в диалоге отверстия КОМПАСа.
+    """
+    if "end_angle" in prm:
+        return 1, float(prm["end_angle"])
+    face = str(prm.get("end_face", "")).strip().lower()
+    if face in ("flat", "плоское", "плоский", "плоская"):
+        return 0, 0.0
+    return 1, 118.0
+
 BOOLEAN_TYPES = {
     "intersect": 1,    # ksIntersect
     "subtract": 2,     # ksDifference
@@ -739,7 +757,9 @@ def register(mcp, srv):
           - counterbore_d, counterbore_depth (для counterbore и counterdrill)
           - countersunk_d, countersunk_angle (для countersunk и counterdrill, угол в градусах, напр. 90)
           - cone_angle (для conic, угол конуса в градусах)
-          - end_angle (угол конического дна глухого отверстия, напр. 118; по умолчанию плоское дно)"""
+          - end_face: flat | conic — форма дна глухого отверстия (по умолчанию conic)
+          - end_angle (угол конуса дна, град; по умолчанию 118 — как в диалоге
+            отверстия КОМПАСа; перекрывает end_face). Плоское дно: end_face="flat"."""
         try:
             pt, dia, dep, thr, ht, prm = validate_hole_args(at, diameter, depth, through, hole_type, params)
         except Exception as e:
@@ -776,9 +796,12 @@ def register(mcp, srv):
                         h.DepthType = 1 if thr else 0  # ksDTReachThrough=1, ksDTValue=0
                         if not thr:
                             h.Depth = dep
-                        if "end_angle" in prm:
-                            h.EndFaceType = 1
-                            h.EndFaceAngle = float(prm["end_angle"])
+                        # Дно глухого отверстия задаём ЯВНО: если EndFaceType не
+                        # тронуть, КОМПАС подставляет своё умолчание — конус 118°
+                        # (проверено по массе: лишний объём πr²·(r/tg59°)/3).
+                        etype, eangle = hole_end_face(prm)
+                        h.EndFaceType = etype
+                        h.EndFaceAngle = eangle
                         disp = CastTo(h, "IHoleDisposal")
                         disp.BaseSurface = face7
                         disp.AssociationVertex = p3d

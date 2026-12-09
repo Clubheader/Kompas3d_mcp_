@@ -501,3 +501,14 @@ def test_save_as_addition_sets_format_and_step_ap():
 
     d4 = Doc5(ok=False)
     assert server._save_as_addition(d4, "x.stl", ".stl") == ""
+
+
+def test_hole_end_face_defaults_and_override():
+    from kompas_mcp.tools.part_ext import hole_end_face
+    # КОМПАС по умолчанию даёт конус 118°, но мы задаём это ЯВНО
+    assert hole_end_face({}) == (1, 118.0)
+    assert hole_end_face({"end_face": "flat"}) == (0, 0.0)
+    assert hole_end_face({"end_face": "плоское"}) == (0, 0.0)
+    assert hole_end_face({"end_angle": 90}) == (1, 90.0)
+    # end_angle перекрывает end_face
+    assert hole_end_face({"end_face": "flat", "end_angle": 90}) == (1, 90.0)
