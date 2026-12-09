@@ -260,7 +260,7 @@ def _read_dim_nominal(dim):
 
 DRAWING_MANAGE_ACTIONS = (
     "list_views", "create_view", "create_std_views", "edit_view", "set_active_view", "rebuild_views",
-    "delete_view", "set_view_angle", "unlink_view", "create_section_view",
+    "delete_view", "set_view_angle", "unlink_view", "create_section_view", "view_bbox",
     "clear_view", "audit_2d",
     "list_layers", "create_layer", "set_active_layer",
     "list_objects", "delete_object",
@@ -901,6 +901,9 @@ def register(mcp, srv):
         - create_section_view: {"view": 3, "x1":100,"y1":150,"x2":100,"y2":210,"label":"А","x":140,"y":80,"scale":0.5}
                            — ассоциативный разрез по линии разреза (v23 создаёт вид, но часто пустой:
                            возвращает failed с числом объектов, а не тихий ok)
+        - view_bbox:       {"view"?: 1} — габарит содержимого вида в координатах листа (GetObjectsGabarit):
+                           x1,y1,x2,y2 + ширина/высота + inside_frame и выход за рамку (по умолчанию 20..415 / 5..292,
+                           переопределяется frame_x1/frame_y1/frame_x2/frame_y2). Без view — габарит всех видов, кроме системного.
         - set_active_view: {"view": 0}
         - rebuild_views:   перестроить ассоциативные виды чертежа после изменения 3D-модели
         - clear_view:      {"view"?: -1, "layer"?: -1} — быстро очистить все объекты вида (или одного слоя) за один вызов
@@ -1127,6 +1130,47 @@ def register(mcp, srv):
                                                "используй 2D-разрез через kompas_draw_2d")
                             return "Failed: " + json.dumps(payload, ensure_ascii=False)
                         return json.dumps(payload, ensure_ascii=False)
+
+                    if act == "view_bbox":
+                        num = int(prm.get("view", -1))
+                        if num == 0:
+                            return "Failed: системный вид не содержит геометрии чертежа."
+                        d21 = CastTo(doc7, "IKompasDocument2D1")
+                        if num > 0:
+                            targets = [_get_view(d2, num)]
+                        else:
+                            targets = [CastTo(views.View(i), "IView") for i in range(views.Count)
+                                       if int(CastTo(views.View(i), "IView").Number) != 0]
+                        boxes = []
+                        for v in targets:
+                            res = d21.GetObjectsGabarit(v)
+                            if not res or not res[0]:
+                                continue
+                            boxes.append({
+                                "view": int(v.Number),
+                                "x1": round(float(res[1]), 3), "y1": round(float(res[2]), 3),
+                                "x2": round(float(res[3]), 3), "y2": round(float(res[4]), 3),
+                                "anchor_x": round(float(v.X), 3), "anchor_y": round(float(v.Y), 3),
+                            })
+                        if not boxes:
+                            return "Failed: не удалось получить габарит ни одного вида."
+                        fx1 = float(prm.get("frame_x1", 20)); fy1 = float(prm.get("frame_y1", 5))
+                        fx2 = float(prm.get("frame_x2", 415)); fy2 = float(prm.get("frame_y2", 292))
+                        x1 = min(b["x1"] for b in boxes); y1 = min(b["y1"] for b in boxes)
+                        x2 = max(b["x2"] for b in boxes); y2 = max(b["y2"] for b in boxes)
+                        over = {
+                            "left": round(max(0, fx1 - x1), 3), "bottom": round(max(0, fy1 - y1), 3),
+                            "right": round(max(0, x2 - fx2), 3), "top": round(max(0, y2 - fy2), 3),
+                        }
+                        return json.dumps({
+                            "document": doc7.PathName or doc7.Name,
+                            "frame": [fx1, fy1, fx2, fy2],
+                            "x1": x1, "y1": y1, "x2": x2, "y2": y2,
+                            "width": round(x2 - x1, 3), "height": round(y2 - y1, 3),
+                            "inside_frame": not any(over.values()),
+                            "overshoot_mm": over,
+                            "views": boxes,
+                        }, ensure_ascii=False)
 
                     if act == "set_active_view":
                         v = _get_view(d2, int(prm.get("view", -1)))

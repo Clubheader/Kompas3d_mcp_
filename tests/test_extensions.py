@@ -128,7 +128,7 @@ def test_validate_draw_2d_and_manage():
     with pytest.raises(ValueError):
         ext_draw2d.validate_draw_2d_args('[]')
 
-    for act_name in ("set_stamp", "get_sheet_format", "set_sheet_format", "zoom_all", "clear_view", "delete_view", "set_view_angle", "unlink_view", "create_section_view"):
+    for act_name in ("set_stamp", "get_sheet_format", "set_sheet_format", "zoom_all", "clear_view", "delete_view", "set_view_angle", "unlink_view", "create_section_view", "view_bbox"):
         act, _ = ext_draw2d.validate_drawing_manage_args(act_name, '{}')
         assert act == act_name
     with pytest.raises(ValueError):
