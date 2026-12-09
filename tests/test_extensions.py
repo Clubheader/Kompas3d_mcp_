@@ -558,3 +558,13 @@ def test_circular_params_forces_full_circle_angle():
     # angle=360 -> full_circle подразумевается
     assert circular_params({"count": 6, "angle": 360}) == (6, 360.0, True)
     assert circular_params({}) == (4, 360.0, True)
+
+
+def test_gap_note_when_kompas_leaves_lmax_zero():
+    from kompas_mcp.tools.assembly_ext import gap_note
+    # замер: две пластины с зазором 30 мм -> Lmin=30, Lmax=0, Gap=0
+    assert "lmin_mm" in gap_note(30.0, 0.0, 0.0)
+    # касание/перекрытие (Lmin=0) или посчитанный максимум — пометка не нужна
+    assert gap_note(0.0, 0.0, 0.0) == ""
+    assert gap_note(30.0, 45.0, 0.0) == ""
+    assert gap_note(30.0, 0.0, 2.5) == ""

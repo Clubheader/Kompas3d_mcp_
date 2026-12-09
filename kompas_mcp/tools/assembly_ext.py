@@ -24,6 +24,20 @@ MATE_TYPES = {
 MATE_TYPE_NAMES = {v: k for k, v in MATE_TYPES.items()}
 
 
+def gap_note(lmin: float, lmax: float, gap: float) -> str:
+    """Пометка к measure_gap, когда КОМПАС не заполнил Lmax/Gap.
+
+    Замер на двух пластинах 40x40x10 (зазор 30 мм): Lmin=30.0, Lmax=0, Gap=0.
+    То есть Lmin — минимальное расстояние между телами, а Lmax/Gap КОМПАС
+    оставляет нулями, когда тела не касаются и максимум не определён.
+    Пользователь не должен принять gap=0 за «детали в контакте».
+    """
+    if lmax == 0 and gap == 0 and lmin != 0:
+        return ("Lmax и Gap КОМПАС оставил нулями (максимум не определён, контакта нет) — "
+                "зазор бери из lmin_mm")
+    return ""
+
+
 def validate_mate_args(action: str, params_json: str):
     act = (action or "").strip().lower()
     if act not in ("list", "create", "set_param", "delete"):
@@ -327,6 +341,9 @@ def register(mcp, srv):
                             "angle_valid": bool(meas.IsAngleValid),
                             "angle_deg": round(float(meas.Angle), 4) if meas.IsAngleValid else None,
                         }
+                        note = gap_note(res["lmin_mm"], res["lmax_mm"], res["gap_mm"])
+                        if note:
+                            res["note"] = note
                         return json.dumps(res, ensure_ascii=False)
 
                     idx, p7 = _find_top_part(top7, tgt)
