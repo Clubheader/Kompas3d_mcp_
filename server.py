@@ -40,7 +40,7 @@ General rules:
 - Sheet setup & management: `kompas_drawing_manage` supports `set_sheet_format` (A0–A5 or `custom` with `width`/`height`, `landscape`/`portrait`, plus sheet layout/оформление: `frameless: true` or `layout_style: "none"|"без рамки"|"gost_first"|"gost_next"|"text_first"|"text_next"|<id>` and optional `layout_library` `.lyt`), `get_sheet_format`, `create_view`, `create_std_views`, `edit_view`, `set_active_view`, `list_views`, `clear_view` (fast batch clear of a view/layer), `audit_2d` (automated check for missing hole centers, dangling contour lines, uniform hatches, missing cut lines, view alignment, text overlaps), `create_layer`, `set_stamp`, `get_stamp`, `set_tech_demand`, `zoom_all`, `export` (.pdf/.dxf/.dwg/.png/.jpg — silent without dialogs).
 - Direct drafting: `kompas_draw_2d` accepts a JSON list (or `primitives_file` path) of: `line`, `circle` (`center`: true auto-draws GOST 2.303 axis crosshairs), `center_mark`, `arc`, `arc_3pt`, `rectangle`, `polyline`, `polygon`, `ellipse`, `spline`, `point`, `text` (supports `font`/`italic`/`bold`, auto-switches to Times New Roman for Greek letters), `leader`, `hatch` (supports `points`|`rect`|`circle` AND `holes` list for clean cutouts around bolts/holes/springs!), `linear_dim` (`orientation`: `parallel`|`horizontal`|`vertical`, `prefix`/`suffix`/`tol_upper`/`tol_lower`/`frame`/`brackets`/`shelf`), `diam_dim` (`full`: true/false), `rad_dim` (`from_center`: true/false, `shelf`), `angle_dim` (`x1..y2` or `a1`/`a2`). Pass `compact=True` (default) for large drawings and `zoom_all=True` to frame the sheet.
 - ESKD symbols & tables: `kompas_eskd_symbols` adds `roughness`, `spec_roughness`, `tolerance` (GOST 2.308), `base`, `position_leader`, `table`, `cut_line`, `remote_element`. Supports BOTH single `(action, params)` AND batch `items`/`items_file` (place 20–50 position leaders/bases/roughness in ONE call!).
-- Fast crisp PNG preview & zoomed node inspection of ANY 2D or 3D document: use `kompas_export_raster(path=..., max_px=1400)` (~200 ms for 2D, no dialogs); pass `crop="[x1,y1,x2,y2]"` (0..1 fractions) or `quadrants=True` to inspect bearings, bolts, and title block at full crisp detail!
+- Fast crisp PNG preview & zoomed node inspection of ANY 2D or 3D document: use `kompas_export_raster(path=..., max_px=1400)` (~200 ms for 2D, no dialogs); pass `crop="[x1,y1,x2,y2]"` (0..1 fractions) or `quadrants=True` to inspect bearings, bolts, and title block at full crisp detail! On 3D the export panel of v23 is UNTITLED and the server confirms it itself (Enter, WM_CLOSE after 6 s) — never click it manually; if it still fails, use `kompas_view` with a single view.
 - Saving freeform/schematic `.cdw` drawings without full ESKD lint gate: pass `force=True` to `kompas_save_document(path, force=True)`.
 - For full associative ESKD detail drawings from a 3D `.m3d` part, use `kompas_model_summary` + `kompas_build_drawing`.
 
@@ -1106,6 +1106,109 @@ def kompas_view(views: str = "iso", fit: bool = True, width: int = 900,
 # user clicked). The watcher below confirms that dialog on the user's behalf.
 RASTER_DIALOG_MARKERS = ("ФОРМАТ", "PNG", "JPG", "BMP", "TIF")
 RASTER_DIALOG_BUTTONS = ("Экспортировать", "Сохранить", "OK", "ОК")
+# In v23 the panel has NO caption at all: an ownerdraw WPF window class
+# HwndWrapper[...] ~620x400 with a single Static child, so the title match in
+# RASTER_DIALOG_MARKERS never fires. Untitled panels inside this size window
+# are therefore matched as well (verified 2026-12-09: VK_RETURN confirms it,
+# WM_CLOSE cancels it).
+RASTER_PANEL_SIZE_MIN = (200, 120)
+RASTER_PANEL_SIZE_MAX = (1500, 1100)
+# How long the panel may ignore the confirm keystroke before it is closed, so
+# a blocked SaveAs returns instead of hanging the MCP client for 300 s.
+RASTER_PANEL_CLOSE_AFTER = 6.0
+
+
+def _raster_dialog_candidates(pid):
+    """Visible KOMPAS-owned windows that can be the raster-export panel.
+
+    Titled export dialogs (older versions) come first; untitled ownerdraw
+    panels of the KOMPAS process follow. The main shell, its helper
+    'RoamingWindow' and every other KOMPAS window are excluded, so nothing
+    unrelated is ever pressed or closed.
+    """
+    import win32gui
+    import win32process
+    titled, untitled = [], []
+
+    def cb(h, _):
+        if not win32gui.IsWindowVisible(h):
+            return
+        if win32process.GetWindowThreadProcessId(h)[1] != pid:
+            return
+        title = win32gui.GetWindowText(h)
+        if title.upper().startswith("КОМПАС-3D") or title == "RoamingWindow":
+            return
+        if title:
+            upper = title.upper()
+            if "ФОРМАТ" in upper and any(m in upper for m in RASTER_DIALOG_MARKERS[1:]):
+                titled.append(h)
+            return
+        if not win32gui.GetClassName(h).startswith("HwndWrapper"):
+            return
+        l, t, r, b = win32gui.GetWindowRect(h)
+        w, hgt = r - l, b - t
+        if (RASTER_PANEL_SIZE_MIN[0] <= w <= RASTER_PANEL_SIZE_MAX[0]
+                and RASTER_PANEL_SIZE_MIN[1] <= hgt <= RASTER_PANEL_SIZE_MAX[1]):
+            untitled.append(h)
+
+    win32gui.EnumWindows(cb, None)
+    return titled + untitled
+
+
+def _confirm_raster_dialog(stop, timeout=120.0):
+    """Poll for the raster-export dialog and confirm it on the user's behalf.
+
+    Runs in a helper thread while SaveAs blocks the COM thread. Only the
+    export panel is touched: a titled dialog must contain 'ФОРМАТ' plus a
+    raster format name, an untitled one must be an ownerdraw window of the
+    KOMPAS process in the panel size range; only a button with a known caption
+    is pressed, otherwise the default button is accepted with VK_RETURN.
+    If the panel ignores that for RASTER_PANEL_CLOSE_AFTER seconds it is
+    closed with WM_CLOSE, so the blocked SaveAs returns and the tool reports a
+    failure instead of hanging.
+    Returns what was done for the tool report.
+    """
+    import win32con
+    import win32gui
+    pid = _kompas_pid()
+    t0 = time.time()
+    dlg = 0
+    posted = None
+    how = ""
+    while not stop.is_set() and time.time() - t0 < timeout:
+        hits = _raster_dialog_candidates(pid) if pid else []
+        if hits:
+            dlg = hits[0]
+            if posted is None:
+                btns = []
+
+                def cb2(c, _):
+                    if win32gui.GetWindowText(c) in RASTER_DIALOG_BUTTONS:
+                        btns.append(c)
+                try:
+                    win32gui.EnumChildWindows(dlg, cb2, None)
+                except Exception:
+                    pass
+                if btns:
+                    win32gui.PostMessage(btns[0], win32con.BM_CLICK, 0, 0)
+                    how = "button"
+                else:
+                    # Ownerdraw / WPF panels expose no Win32 buttons: accept
+                    # the default button.
+                    win32gui.PostMessage(dlg, win32con.WM_KEYDOWN, win32con.VK_RETURN, 0)
+                    win32gui.PostMessage(dlg, win32con.WM_KEYUP, win32con.VK_RETURN, 0)
+                    how = "Enter"
+                posted = time.time()
+            elif not win32gui.IsWindow(dlg):
+                return f"export panel confirmed via {how}"
+            elif time.time() - posted > RASTER_PANEL_CLOSE_AFTER:
+                if win32gui.IsWindow(dlg):
+                    win32gui.PostMessage(dlg, win32con.WM_CLOSE, 0, 0)
+                return f"export panel confirmed via {how} then closed by WM_CLOSE"
+        elif posted is not None:
+            return f"export panel confirmed via {how}"
+        time.sleep(0.15)
+    return "no export dialog appeared"
 
 
 def _kompas_pid():
@@ -1214,49 +1317,6 @@ def kompas_auto_dialogs(enable: bool = True, buttons: str = "") -> str:
             + ("\n".join(log) if log else "пока ничего не нажималось"))
 
 
-def _confirm_raster_dialog(stop, timeout=120.0):
-    """Poll for the raster-export dialog and press its confirm button.
-
-    Runs in a helper thread while SaveAs blocks the COM thread. Only the
-    export dialog is touched: the window title must contain 'ФОРМАТ' and a
-    raster format name, and only a button with a known caption is pressed.
-    Returns what was done for the tool report.
-    """
-    import win32con
-    import win32gui
-    t0 = time.time()
-    while not stop.is_set() and time.time() - t0 < timeout:
-        hits = []
-
-        def cb(h, _):
-            if not win32gui.IsWindowVisible(h):
-                return
-            title = win32gui.GetWindowText(h).upper()
-            if "ФОРМАТ" in title and any(m in title for m in RASTER_DIALOG_MARKERS[1:]):
-                hits.append(h)
-        win32gui.EnumWindows(cb, None)
-        if hits:
-            dlg = hits[0]
-            btns = []
-
-            def cb2(c, _):
-                if win32gui.GetWindowText(c) in RASTER_DIALOG_BUTTONS:
-                    btns.append(c)
-            try:
-                win32gui.EnumChildWindows(dlg, cb2, None)
-            except Exception:
-                pass
-            if btns:
-                win32gui.PostMessage(btns[0], win32con.BM_CLICK, 0, 0)
-                return f"dialog '{win32gui.GetWindowText(dlg)}' confirmed via button"
-            # WPF dialogs expose no Win32 buttons: accept the default button.
-            win32gui.PostMessage(dlg, win32con.WM_KEYDOWN, win32con.VK_RETURN, 0)
-            win32gui.PostMessage(dlg, win32con.WM_KEYUP, win32con.VK_RETURN, 0)
-            return f"dialog '{win32gui.GetWindowText(dlg)}' confirmed via Enter"
-        time.sleep(0.15)
-    return "no export dialog appeared"
-
-
 def _parse_crop_box(crop: str):
     """Разбирает нормализованную область кропа ``[x1, y1, x2, y2]`` (доли 0.0..1.0)."""
     if not crop or not str(crop).strip():
@@ -1279,7 +1339,12 @@ def kompas_export_raster(path: str, view: str = "current", fit: bool = True,
     """Экспортирует активный 3D- или 2D-документ (.m3d/.a3d/.cdw/.frw) в чистый растр (PNG/JPG/BMP).
 
     - Для 2D-чертежей/фрагментов: нативный ``ksDocument2D.SaveAsToRasterFormat`` (~60–200 мс, без диалогов).
-    - Для 3D-моделей: устанавливает проекцию, вписывает вид и подтверждает диалог экспорта.
+    - Для 3D-моделей: устанавливает проекцию, вписывает вид и **сам подтверждает** диалог экспорта.
+      Панель «Настройка записи в формат PNG» в v23 идёт БЕЗ заголовка (ownerdraw, класс
+      ``HwndWrapper``), поэтому подтверждение идёт клавишей Enter, а если панель её игнорирует
+      за 6 с — она закрывается через WM_CLOSE и вызов возвращает ошибку вместо зависания.
+      Руками ничего подтверждать не нужно; при сбое используйте ``kompas_view`` (один вид)
+      или ``kompas_screenshot``.
 
     Параметры:
     - path       — путь к выходному файлу (.png/.jpg/.bmp/.tif).

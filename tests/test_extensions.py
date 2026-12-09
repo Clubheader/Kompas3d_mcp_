@@ -363,3 +363,77 @@ def test_draw_profile_rect_and_arc():
     assert n == 2
     assert len([c for c in calls if c[0] == "line"]) == 4
     assert len([c for c in calls if c[0] == "arc"]) == 1
+
+
+# --- raster export panel of KOMPAS v23 (untitled ownerdraw window) ----------
+
+def _fake_win32(monkeypatch, windows, posted, alive=True):
+    """windows: list of dicts hwnd/title/cls/size/pid/visible."""
+    import sys
+    import types
+
+    gui = types.SimpleNamespace()
+    proc = types.SimpleNamespace()
+    con = types.SimpleNamespace(WM_KEYDOWN=0x100, WM_KEYUP=0x101, WM_CLOSE=0x10,
+                                VK_RETURN=0x0D, BM_CLICK=0xF5)
+    by_hwnd = {w["hwnd"]: w for w in windows}
+
+    gui.IsWindowVisible = lambda h: by_hwnd.get(h, {}).get("visible", True)
+    gui.GetWindowText = lambda h: by_hwnd.get(h, {}).get("title", "")
+    gui.GetClassName = lambda h: by_hwnd.get(h, {}).get("cls", "")
+    gui.GetWindowRect = lambda h: (0, 0, by_hwnd[h]["size"][0], by_hwnd[h]["size"][1])
+    proc.GetWindowThreadProcessId = lambda h: (0, by_hwnd.get(h, {}).get("pid", 0))
+
+    def EnumWindows(cb, _):
+        for w in windows:
+            cb(w["hwnd"], None)
+    gui.EnumWindows = EnumWindows
+    gui.EnumChildWindows = lambda h, cb, _: None
+    gui.IsWindow = lambda h: alive
+    gui.PostMessage = lambda h, msg, wp, lp: posted.append((h, msg))
+
+    monkeypatch.setitem(sys.modules, "win32gui", gui)
+    monkeypatch.setitem(sys.modules, "win32process", proc)
+    monkeypatch.setitem(sys.modules, "win32con", con)
+
+
+def test_raster_dialog_candidates_pick_untitled_panel(monkeypatch):
+    windows = [
+        {"hwnd": 1, "title": "КОМПАС-3D v23", "cls": "HwndWrapper[DefaultDomain;;a]", "size": (1714, 1249), "pid": 7},
+        {"hwnd": 2, "title": "RoamingWindow", "cls": "HwndWrapper[DefaultDomain;;b]", "size": (1714, 1249), "pid": 7},
+        {"hwnd": 3, "title": "", "cls": "HwndWrapper[DefaultDomain;;c]", "size": (618, 406), "pid": 7},
+        {"hwnd": 4, "title": "", "cls": "HwndWrapper[DefaultDomain;;d]", "size": (285, 100), "pid": 7},
+        {"hwnd": 5, "title": "Настройка записи в формат PNG", "cls": "#32770", "size": (700, 500), "pid": 7},
+        {"hwnd": 6, "title": "", "cls": "HwndWrapper[DefaultDomain;;e]", "size": (620, 400), "pid": 99},
+    ]
+    _fake_win32(monkeypatch, windows, [])
+    hits = server._raster_dialog_candidates(7)
+    # titled dialog first, then the untitled ownerdraw panel; nothing else
+    assert hits == [5, 3]
+
+
+def test_confirm_raster_dialog_presses_enter(monkeypatch):
+    import threading
+    windows = [{"hwnd": 3, "title": "", "cls": "HwndWrapper[DefaultDomain;;c]",
+                "size": (618, 406), "pid": 7}]
+    posted = []
+    _fake_win32(monkeypatch, windows, posted, alive=False)
+    monkeypatch.setattr(server, "_kompas_pid", lambda: 7)
+
+    out = server._confirm_raster_dialog(threading.Event(), timeout=2.0)
+    assert "confirmed via Enter" in out
+    assert any(msg == 0x100 and h == 3 for h, msg in posted)
+
+
+def test_confirm_raster_dialog_closes_stuck_panel(monkeypatch):
+    import threading
+    windows = [{"hwnd": 3, "title": "", "cls": "HwndWrapper[DefaultDomain;;c]",
+                "size": (618, 406), "pid": 7}]
+    posted = []
+    _fake_win32(monkeypatch, windows, posted, alive=True)
+    monkeypatch.setattr(server, "_kompas_pid", lambda: 7)
+    monkeypatch.setattr(server, "RASTER_PANEL_CLOSE_AFTER", 0.0)
+
+    out = server._confirm_raster_dialog(threading.Event(), timeout=3.0)
+    assert "WM_CLOSE" in out
+    assert any(msg == 0x10 for _, msg in posted)
