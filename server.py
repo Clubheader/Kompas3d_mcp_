@@ -312,14 +312,57 @@ def _drawing_save_refusal(check_text: str) -> str:
     return ""
 
 
+# Коды форматов для ksDocument3D.SaveAsToAdditionFormat — перечисление
+# D3FormatConvType (ksConstants.tlb). Запись идёт тихо, без панели
+# «Запись файла формата …», в отличие от doc.SaveAs("*.step").
+ADDITION_FORMATS = {
+    ".step": 3, ".stp": 3, ".igs": 4, ".iges": 4, ".stl": 6,
+    ".wrl": 5, ".vrml": 5, ".sat": 1, ".x_t": 2, ".x_b": 2,
+}
+STEP_AP_CODES = (203, 214, 242)
+
+
+def _addition_format_code(ext: str) -> int:
+    """Код формата для SaveAsToAdditionFormat; 0 — формат не поддерживается."""
+    return ADDITION_FORMATS.get(ext.lower(), 0)
+
+
+def _save_as_addition(doc5, path: str, ext: str, step_ap: int = 0) -> str:
+    """Тихая запись 3D-модели в STEP/IGES/STL/SAT/XT/VRML документированным методом.
+
+    ksDocument3D.SaveAsToAdditionFormat(fileName, ksAdditionFormatParam), параметры —
+    из doc5.AdditionFormatParam() (свойство format = код D3FormatConvType).
+    Проверено на v23: 0,01–0,04 с на все форматы, ни одного окна.
+    Возвращает описание способа записи; пустая строка — если не сработало
+    (тогда вызывающий код идёт старым путём SaveAs).
+    """
+    code = _addition_format_code(ext)
+    if not code:
+        return ""
+    rp = doc5.AdditionFormatParam()
+    rp.Init()
+    rp.format = step_ap if (code == 3 and step_ap in STEP_AP_CODES) else code
+    if not bool(doc5.SaveAsToAdditionFormat(path, rp)):
+        return ""
+    return f"SaveAsToAdditionFormat(format={rp.format})"
+
+
 @mcp.tool()
-def kompas_save_document(path: str = "", document: str = "", force: bool = False) -> str:
+def kompas_save_document(path: str = "", document: str = "", force: bool = False,
+                         step_ap: int = 0) -> str:
     """Save the active document. With no path performs Save (document must
     already have a file). With a path performs SaveAs to that path; a
     non-native extension (e.g. .step, .stl, .igs, .dxf, .pdf) triggers
     format conversion by KOMPAS. A .cdw target is saved only if
     kompas_check_drawing on this document gives 0 FAIL (pass force=True to
-    bypass the ESKD check for freeform/draft drawings)."""
+    bypass the ESKD check for freeform/draft drawings).
+
+    3D-модель в .step/.stp/.igs/.iges/.stl/.wrl/.sat/.x_t пишется
+    документированным тихим методом ksDocument3D.SaveAsToAdditionFormat —
+    без панели «Запись файла формата …» (0,01–0,04 с). step_ap=203|214|242
+    выбирает схему STEP (по умолчанию — AP242 самой программы). Чертёж/фрагмент
+    в .dxf/.dwg/.pdf идёт через тихий ksSaveToDXF/Converter (как в
+    kompas_drawing_manage)."""
     with com_context():
         try:
             app = get_app7()
@@ -354,6 +397,34 @@ def kompas_save_document(path: str = "", document: str = "", force: bool = False
             if target.lower().endswith(".a3d") and os.path.exists(target):
                 note = " | " + _make_backup(target)
             if path:
+                ext = os.path.splitext(target)[1].lower()
+                doc3d = None
+                try:
+                    # ВАЖНО: ActiveDocument3D есть только у API5-объекта
+                    # (KOMPAS.Application.5), у app7 такого метода нет.
+                    doc3d = get_app5().ActiveDocument3D()
+                except Exception:
+                    doc3d = None
+                # 3D -> STEP/IGES/STL/SAT/X_T/VRML: документированный тихий путь.
+                # doc.SaveAs с чужим расширением открывает панель «Запись файла
+                # формата …» и пишет STEP AP203 по умолчанию.
+                how = ""
+                if doc3d is not None and ext in ADDITION_FORMATS:
+                    try:
+                        how = _save_as_addition(doc3d, path, ext, step_ap)
+                    except Exception:
+                        how = ""
+                # 2D -> DXF/DWG/PDF: свой тихий экспорт (ksSaveToDXF / Converter / PDF).
+                if not how and ext in (".dxf", ".dwg", ".pdf") \
+                        and getattr(doc, "DocumentType", 0) in (1, 2):
+                    try:
+                        if _ext_draw2d.export_2d_silent(app, doc, path, doc3d):
+                            how = "export_2d_silent"
+                    except Exception:
+                        how = ""
+                if how and os.path.exists(target):
+                    return (f"Saved: {target} ({os.path.getsize(target)} bytes) "
+                            f"| {how}{note}")
                 prev_hide = getattr(app, "HideMessage", 0)
                 is_pdf = target.lower().endswith(".pdf")
                 if is_pdf and os.path.exists(target):

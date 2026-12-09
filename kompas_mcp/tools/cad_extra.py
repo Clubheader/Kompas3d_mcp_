@@ -317,7 +317,19 @@ def register(mcp, srv):
                         if prm.get("save_as"):
                             save_path = os.path.abspath(str(prm["save_as"]))
                             os.makedirs(os.path.dirname(save_path), exist_ok=True)
-                            doc7.SaveAs(save_path)
+                            out_ext = os.path.splitext(save_path)[1].lower()
+                            how = ""
+                            # STEP/IGES/STL/... пишем документированным тихим методом,
+                            # иначе SaveAs откроет панель «Запись файла формата …»
+                            if out_ext in getattr(srv, "ADDITION_FORMATS", {}):
+                                try:
+                                    d5 = srv.get_app5().ActiveDocument3D()
+                                    if d5 is not None and (d5.Name or "") == (doc7.Name or ""):
+                                        how = srv._save_as_addition(d5, save_path, out_ext)
+                                except Exception:
+                                    how = ""
+                            if not how:
+                                doc7.SaveAs(save_path)
                             saved_to = save_path
                         # Числовой контроль импортированной геометрии (тела + габарит)
                         bodies = 0

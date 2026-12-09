@@ -457,3 +457,47 @@ def test_3d_raster_params_fill_fields():
     assert (rp.extResolution, rp.extScale) == (200, 2.5)
     assert rp.greyScale is False and rp.onlyThinLine is False
     assert rp.multiPageOutput is False and rp.rangeIndex == 0
+
+
+def test_addition_format_code_mapping():
+    assert server._addition_format_code(".STEP") == 3
+    assert server._addition_format_code(".stp") == 3
+    assert server._addition_format_code(".iges") == 4
+    assert server._addition_format_code(".stl") == 6
+    assert server._addition_format_code(".pdf") == 0
+
+
+def test_save_as_addition_sets_format_and_step_ap():
+    class RP:
+        format = 0
+        inited = False
+
+        def Init(self):
+            self.inited = True
+
+    class Doc5:
+        def __init__(self, ok=True):
+            self.ok = ok
+            self.calls = []
+
+        def AdditionFormatParam(self):
+            return RP()
+
+        def SaveAsToAdditionFormat(self, path, rp):
+            self.calls.append((path, rp.format, rp.inited))
+            return self.ok
+
+    d = Doc5()
+    assert server._save_as_addition(d, "x.step", ".step") == "SaveAsToAdditionFormat(format=3)"
+    assert d.calls[-1] == ("x.step", 3, True)
+
+    d2 = Doc5()
+    server._save_as_addition(d2, "x.step", ".step", step_ap=203)
+    assert d2.calls[-1][1] == 203
+
+    d3 = Doc5()
+    assert server._save_as_addition(d3, "x.pdf", ".pdf") == ""
+    assert d3.calls == []
+
+    d4 = Doc5(ok=False)
+    assert server._save_as_addition(d4, "x.stl", ".stl") == ""
