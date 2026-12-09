@@ -260,6 +260,7 @@ def _read_dim_nominal(dim):
 
 DRAWING_MANAGE_ACTIONS = (
     "list_views", "create_view", "create_std_views", "edit_view", "set_active_view", "rebuild_views",
+    "delete_view", "set_view_angle", "unlink_view", "create_section_view",
     "clear_view", "audit_2d",
     "list_layers", "create_layer", "set_active_layer",
     "list_objects", "delete_object",
@@ -892,6 +893,14 @@ def register(mcp, srv):
         - create_std_views: ассоциативные стандартные виды по 3D-модели:
                            {"model": "C:\\...\\part.m3d", "x"?: 100, "y"?: 180, "scale"?: 1.0, "dx"?: 40, "dy"?: 40, "projection"?: "#Спереди"}
         - edit_view:       {"view": 1, "scale"?: 0.5, "x"?: 120, "y"?: 150, "name"?: "..."}
+        - delete_view:     {"view": 2} — удалить вид через IView.Delete() (системный вид 0 — нельзя)
+        - set_view_angle:  {"view": 2, "angle": 90} — поворот вида; для ассоциативного вида угол
+                           задаётся моделью, инструмент честно сообщит, если не сохранилось
+        - unlink_view:     {"view": 3} — ksDestroyObjects: снять связь вида с 3D-моделью
+                           (вид остаётся, становится произвольным — НЕ удаление)
+        - create_section_view: {"view": 3, "x1":100,"y1":150,"x2":100,"y2":210,"label":"А","x":140,"y":80,"scale":0.5}
+                           — ассоциативный разрез по линии разреза (v23 создаёт вид, но часто пустой:
+                           возвращает failed с числом объектов, а не тихий ok)
         - set_active_view: {"view": 0}
         - rebuild_views:   перестроить ассоциативные виды чертежа после изменения 3D-модели
         - clear_view:      {"view"?: -1, "layer"?: -1} — быстро очистить все объекты вида (или одного слоя) за один вызов
@@ -1016,8 +1025,111 @@ def register(mcp, srv):
                             "ok": ok,
                         }, ensure_ascii=False)
 
+                    if act == "delete_view":
+                        num = int(prm.get("view", -1))
+                        if num <= 0:
+                            return "Failed: системный вид (0) удалить нельзя; укажи вид 1 или больше."
+                        before = [int(CastTo(views.View(i), "IView").Number) for i in range(views.Count)]
+                        if num not in before:
+                            return f"Failed: вид {num} не найден; есть {before}."
+                        v = _get_view(d2, num)
+                        objects = int(v.ObjectCount)
+                        v.Delete()
+                        after = [int(CastTo(views.View(i), "IView").Number) for i in range(views.Count)]
+                        ok = num not in after
+                        return json.dumps({
+                            "document": doc7.PathName or doc7.Name,
+                            "view": num, "objects": objects,
+                            "before": before, "after": after, "deleted": ok,
+                            "note": "проекционные виды, базировавшиеся на удалённом, стали произвольными",
+                        }, ensure_ascii=False)
+
+                    if act == "set_view_angle":
+                        num = int(prm.get("view", -1))
+                        angle = float(prm.get("angle", 0.0))
+                        v = _get_view(d2, num)
+                        v.Angle = angle
+                        ok = bool(v.Update())
+                        readback = float(_get_view(d2, num).Angle)
+                        kept = abs(readback - angle) < 0.01
+                        return json.dumps({
+                            "document": doc7.PathName or doc7.Name,
+                            "view": num, "angle": angle, "readback": readback,
+                            "updated": ok, "kept": kept,
+                            "note": "" if kept else "угол не сохранён: у ассоциативного вида ориентацию задаёт модель",
+                        }, ensure_ascii=False)
+
+                    if act == "unlink_view":
+                        num = int(prm.get("view", -1))
+                        v = _get_view(d2, num)
+                        before = int(v.ObjectCount)
+                        removed = bool(doc5.ksDestroyObjects(doc5.ksGetViewReference(num)))
+                        after = int(_get_view(d2, num).ObjectCount)
+                        return json.dumps({
+                            "document": doc7.PathName or doc7.Name,
+                            "view": num, "association_removed": removed,
+                            "objects_before": before, "objects_after": after,
+                            "note": "вид остался в чертеже и стал произвольным",
+                        }, ensure_ascii=False)
+
+                    if act == "create_section_view":
+                        model = str(prm.get("model", "")).strip()
+                        if not model:
+                            return "Failed: для create_section_view нужен model (путь к .m3d/.a3d)."
+                        model = os.path.abspath(model)
+                        if not os.path.isfile(model):
+                            return f"Failed: 3D-модель не найдена: {model}"
+                        base = int(prm.get("view", 1))
+                        x1, y1 = float(prm.get("x1", 100)), float(prm.get("y1", 150))
+                        x2, y2 = float(prm.get("x2", 100)), float(prm.get("y2", 210))
+                        label = str(prm.get("label", "А"))
+                        clp = kompas.GetParamStruct(65)   # ko_CutLineParam
+                        clp.Init()
+                        setattr(clp, "type", 0)
+                        clp.x1, clp.y1, clp.x2, clp.y2 = x1, y1, x2, y2
+                        clp.right = int(prm.get("arrow_right", 1))
+                        clp.str = label + "$;1$"
+                        pts = clp.GetpMathPoint()
+                        for xx, yy in ((x1, y1), (x2, y2)):
+                            mp = kompas.GetParamStruct(14)  # ko_MathPointParam
+                            mp.Init()
+                            mp.x, mp.y = xx, yy
+                            pts.ksAddArrayItem(-1, mp)
+                        cut = doc5.ksCutLine(clp)
+                        doc5.ksSetObjParam(cut, clp, -1)     # ALLPARAM
+                        ap = kompas.GetParamStruct(122)      # ko_AssociationViewParam в v23 (в справке 121)
+                        ap.Init()
+                        ap.fileName = model
+                        ap.projBodies = True
+                        ap.projThreads = True
+                        ap.visibleLinesStyle = 1
+                        ap.section = False
+                        vp = ap.GetViewParam()
+                        vp.Init()
+                        vp.name = str(prm.get("name", "Разрез"))
+                        vp.x = float(prm.get("x", 140))
+                        vp.y = float(prm.get("y", 80))
+                        vp.scale_ = float(prm.get("scale", 0.5))
+                        num = int(prm.get("number", 0))
+                        made = doc5.ksCreateSheetSectionView(ap, num, cut)
+                        CastTo(doc7, "IKompasDocument2D1").RebuildDocument()
+                        nums = [int(CastTo(views.View(i), "IView").Number) for i in range(views.Count)]
+                        newnum = num if num in nums else (max(nums) if nums else 0)
+                        obj_count = int(_get_view(d2, newnum).ObjectCount) if newnum in nums else 0
+                        payload = {
+                            "document": doc7.PathName or doc7.Name, "base_view": base,
+                            "view": newnum, "ref": int(made), "objects": obj_count,
+                            "note": "",
+                        }
+                        if not made or obj_count == 0:
+                            payload["note"] = ("вид разреза создан, но пуст — в v23 ассоциативное "
+                                               "построение разреза через API не даёт геометрии; "
+                                               "используй 2D-разрез через kompas_draw_2d")
+                            return "Failed: " + json.dumps(payload, ensure_ascii=False)
+                        return json.dumps(payload, ensure_ascii=False)
+
                     if act == "set_active_view":
-                        v = _get_view(d2, int(prm["view"]))
+                        v = _get_view(d2, int(prm.get("view", -1)))
                         return json.dumps({"document": doc7.PathName or doc7.Name, "active_view": int(v.Number)}, ensure_ascii=False)
 
                     if act == "rebuild_views":
