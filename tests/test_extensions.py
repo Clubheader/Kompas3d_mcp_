@@ -549,6 +549,30 @@ def test_opened_doc_note_activates_and_warns():
     assert "ВНИМАНИЕ" in note
 
 
+def test_describe_document_unsaved_is_not_phantom():
+    """Несохранённый документ (name='' path='') — реальный, не фантом."""
+    class Unsaved:
+        Name = ""
+        PathName = ""
+        DocumentType = 4
+
+    info = server.describe_document(Unsaved())
+    assert info.get("unsaved") is True
+    assert not info.get("fake")
+    assert info["type"]  # тип известен
+
+    # пустая запись коллекции — вот это фантом
+    assert server.describe_document(None).get("fake") is True
+
+    class Saved:
+        Name = "plate40.m3d"
+        PathName = r"D:\x\plate40.m3d"
+        DocumentType = 4
+
+    saved = server.describe_document(Saved())
+    assert not saved.get("unsaved") and not saved.get("fake")
+
+
 def test_circular_params_forces_full_circle_angle():
     from kompas_mcp.tools.part_ext import circular_params
     # full_circle=true + angle=90 раньше давало битую геометрию -> угол 360

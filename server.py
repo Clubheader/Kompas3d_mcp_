@@ -204,20 +204,32 @@ def iter_documents(docs):
 
 def describe_document(doc, active_path: str = "") -> dict:
     info = {}
+    if doc is None:
+        info["fake"] = True          # Item() вернул пустую запись коллекции
+        return info
     try:
         info["name"] = doc.Name
         info["path"] = doc.PathName
         info["type"] = DOC_TYPE_NAMES.get(doc.DocumentType, str(doc.DocumentType))
         info["active"] = bool(active_path) and doc.PathName == active_path
+        # Пустые имя и путь — это НЕ фантом, а документ, который ещё не сохраняли:
+        # у него есть настоящий DocumentType (замер: 13 открытых вкладок дали
+        # 13 записей с name='' path='' и разными DocumentType=4).
+        if not (info["path"] or info["name"]):
+            info["unsaved"] = True
     except Exception as e:
         info["error"] = format_error(e)
+        info["fake"] = True          # мусорный объект, а не документ
     return info
 
 
 @mcp.tool()
 def kompas_status() -> str:
     """Check whether KOMPAS-3D is running and list open documents.
-    Does NOT start KOMPAS if it is not running (use kompas_launch for that)."""
+    Does NOT start KOMPAS if it is not running (use kompas_launch for that).
+
+    Каждый документ идёт с индексом '#N' — по нему адресуют несохранённые
+    документы (у них нет ни имени, ни пути): kompas_close_document(document='#N')."""
     with com_context():
         try:
             app = GetActiveObject(PROGID_API7)
@@ -239,14 +251,20 @@ def kompas_status() -> str:
             except Exception:
                 pass
             phantoms = 0
-            for d in iter_documents(docs):
-                i = describe_document(d, active_path)
-                if not i.get("name") and not i.get("path"):
-                    phantoms += 1  # traces of invisible documents, harmless
+            real = 0
+            for i, d in enumerate(iter_documents(docs)):
+                inf = describe_document(d, active_path)
+                if inf.get("fake"):
+                    phantoms += 1  # пустая запись коллекции, документа за ней нет
                     continue
-                lines.append(f"- {i.get('name')} ({i.get('type')}) {i.get('path') or '[not saved]'}")
+                real += 1
+                state = "[не сохранён]" if inf.get("unsaved") else (inf.get("path") or "")
+                lines.append(f"#{i} - {inf.get('name') or '(без имени)'} "
+                             f"({inf.get('type')}) {state}")
+            if real != docs.Count:
+                lines[1] = f"Open documents: {real} (записей в коллекции {docs.Count})"
             if phantoms:
-                lines.append(f"(+{phantoms} phantom entries from invisible documents — harmless)")
+                lines.append(f"(+{phantoms} пустых записей коллекции — не документы)")
             return "\n".join(lines)
         except Exception as e:
             return f"KOMPAS is running but query failed. {format_error(e)}"
@@ -486,9 +504,12 @@ def kompas_save_document(path: str = "", document: str = "", force: bool = False
 
 @mcp.tool()
 def kompas_close_document(save: bool = False, document: str = "") -> str:
-    """Close a document: `document` (path or part of name) or, if empty, the
-    active one. save=True saves changes first (document must have a path),
-    save=False discards changes."""
+    """Close a document: `document` (path, part of name, or '#N' — index from
+    kompas_status) or, if empty, the active one. save=True saves changes first
+    (document must have a path), save=False discards changes.
+
+    Документ, который ещё не сохраняли, не имеет ни имени, ни пути — его можно
+    закрыть только по индексу '#N' (см. kompas_status)."""
     with com_context():
         try:
             app = get_app7()
@@ -1694,6 +1715,8 @@ def _activate(app7, target: str) -> str:
     if not target:
         return ""
     t = target.strip().lower()
+    m_idx = re.fullmatch(r"#(\d+)", t)
+    idx_target = int(m_idx.group(1)) if m_idx else None
     tn = _norm_path(target, _long_path) if re.search(r"[\\/]", target) else None
     hits = []
     try:
@@ -1703,8 +1726,16 @@ def _activate(app7, target: str) -> str:
                 if d is None:
                     continue
                 path = (d.PathName or "")
-                if not path and not d.Name:
-                    continue          # фантом невидимого документа
+                name = (d.Name or "")
+                if idx_target is not None:
+                    # '#N' — единственный способ адресовать документ, который
+                    # ещё не сохраняли: у него пустые имя и путь
+                    if i == idx_target:
+                        hits = [(d, path or name or f"#{i}")]
+                        break
+                    continue
+                if not path and not name:
+                    continue          # несохранённый документ — только через '#N'
                 if path.lower() == t or (tn and path and _norm_path(path) == tn):
                     hits = [(d, path)]
                     break
