@@ -547,3 +547,14 @@ def test_opened_doc_note_activates_and_warns():
     stuck = Stubborn("part.m3d", r"D:\x\part.m3d")
     note = server._opened_doc_note(App(stuck, other), stuck, stuck.PathName)
     assert "ВНИМАНИЕ" in note
+
+
+def test_circular_params_forces_full_circle_angle():
+    from kompas_mcp.tools.part_ext import circular_params
+    # full_circle=true + angle=90 раньше давало битую геометрию -> угол 360
+    assert circular_params({"count": 4, "angle": 90, "full_circle": True}) == (4, 360.0, True)
+    # без full_circle угол сохраняется как задан
+    assert circular_params({"count": 4, "angle": 90}) == (4, 90.0, False)
+    # angle=360 -> full_circle подразумевается
+    assert circular_params({"count": 6, "angle": 360}) == (6, 360.0, True)
+    assert circular_params({}) == (4, 360.0, True)

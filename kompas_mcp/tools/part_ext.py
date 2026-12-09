@@ -61,6 +61,23 @@ HOLE_TYPES = {
 }
 
 
+def circular_params(prm: dict) -> tuple:
+    """(count, angle, full_circle) для кругового массива.
+
+    `full_circle=true` означает «разложить по всему кругу», шаг = 360/count.
+    Если при этом передан angle (напр. 90), КОМПАС молча строит битую геометрию:
+    замер 4×90° с full_circle дал −12,3 % объёма и ни одного полного цилиндра
+    Ø10×20, хотя без full_circle те же параметры дают 4 нормальных отверстия.
+    Поэтому при full_circle угол принудительно 360.
+    """
+    count = int(prm.get("count", 4))
+    angle = float(prm.get("angle", 360.0))
+    full = bool(prm.get("full_circle", abs(angle - 360.0) < 1e-6))
+    if full and abs(angle - 360.0) > 1e-9:
+        angle = 360.0
+    return count, angle, full
+
+
 def hole_end_face(prm: dict) -> tuple:
     """Дно глухого отверстия: (ksEndFaceTypeEnum, угол).
 
@@ -948,6 +965,8 @@ def register(mcp, srv):
           - linear / grid: {"axis1": "x"|"y"|"z"|[x,y,z], "count1": 3, "step1": 20.0,
                             "axis2"?: "y", "count2"?: 2, "step2"?: 15.0}
           - circular:      {"axis": "z"|"x"|"y"|[x,y,z], "count": 6, "angle"?: 360.0, "full_circle"?: true}
+                           full_circle=true всегда раскладывает по всему кругу (шаг 360/count),
+                           переданный angle при этом игнорируется
           - mirror:        {"plane": "xoy"|"xoz"|"yoz"|"имя"|[x,y,z]}"""
         try:
             k, targets, prm = validate_pattern_args(kind, target, params)
@@ -1025,9 +1044,7 @@ def register(mcp, srv):
                         pat = CastTo(mc.FeaturePatterns.Add(O3D_EXT["circular_copy"]), "ICircularPattern")
                         ax_5 = _find_axis(part5, prm.get("axis", "z"))
                         pat.Axis = kompas.TransferInterface(ax_5, 2, 0)
-                        cnt = int(prm.get("count", 4))
-                        ang = float(prm.get("angle", 360.0))
-                        full = bool(prm.get("full_circle", abs(ang - 360.0) < 1e-6))
+                        cnt, ang, full = circular_params(prm)
                         pat.Count2 = cnt
                         pat.Step2 = ang
                         pat.BoundaryInstancesStepFactor2 = full
