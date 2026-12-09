@@ -282,6 +282,34 @@ def kompas_create_document(doc_type: str) -> str:
             return f"Failed to create document. {format_error(e)}"
 
 
+def _opened_doc_note(app7, doc, path: str) -> str:
+    """Активировать только что открытый документ; вернуть предупреждение, если не вышло.
+
+    Documents.Open (справка, idocuments_open) лишь ДОБАВЛЯЕТ документ в
+    коллекцию — активным он не становится. Пока не выставлен Active, все
+    инструменты, работающие с «активным документом», бьют по предыдущему файлу.
+    """
+    try:
+        doc.Active = True
+    except Exception:
+        pass
+    active = None
+    try:
+        active = app7.ActiveDocument
+    except Exception:
+        pass
+    same = bool(active is not None) and (active.Name or "") == (doc.Name or "")
+    if not same and active is not None:
+        try:
+            same = _norm_path(active.PathName or "") == _norm_path(doc.PathName or path)
+        except Exception:
+            same = False
+    if same:
+        return ""
+    return (" | ВНИМАНИЕ: активным остался другой документ — "
+            "передавай document= в остальных инструментах")
+
+
 @mcp.tool()
 def kompas_open_document(path: str) -> str:
     """Open an existing KOMPAS document (.m3d, .a3d, .cdw, .frw, .spw, .kdw)
@@ -295,7 +323,12 @@ def kompas_open_document(path: str) -> str:
             doc = app.Documents.Open(path, True, False)
             if doc is None:
                 return f"KOMPAS could not open: {path}"
-            return f"Opened: {doc.Name} ({DOC_TYPE_NAMES.get(doc.DocumentType, '?')})"
+            # Documents.Open только ДОБАВЛЯЕТ документ в коллекцию (справка:
+            # idocuments_open: «Открывает существующий документ и добавляет его
+            # в коллекцию») — активным он не становится. Без явной активации
+            # следующий инструмент прочитал/изменил бы ПРЕДЫДУЩИЙ документ.
+            note = _opened_doc_note(app, doc, path)
+            return f"Opened: {doc.Name} ({DOC_TYPE_NAMES.get(doc.DocumentType, '?')}){note}"
         except Exception as e:
             return f"Failed to open document. {format_error(e)}"
 

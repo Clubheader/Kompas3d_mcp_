@@ -512,3 +512,38 @@ def test_hole_end_face_defaults_and_override():
     assert hole_end_face({"end_angle": 90}) == (1, 90.0)
     # end_angle перекрывает end_face
     assert hole_end_face({"end_face": "flat", "end_angle": 90}) == (1, 90.0)
+
+
+def test_opened_doc_note_activates_and_warns():
+    class Doc:
+        def __init__(self, name, path):
+            self.Name, self.PathName = name, path
+            self.Active = False
+
+    class App:
+        def __init__(self, opened, active):
+            self._opened, self._active = opened, active
+
+        @property
+        def ActiveDocument(self):
+            return self._opened if self._opened.Active else self._active
+
+    doc = Doc("part.m3d", r"D:\x\part.m3d")
+    other = Doc("other.cdw", r"D:\x\other.cdw")
+    # документ становится активным -> предупреждения нет
+    assert server._opened_doc_note(App(doc, other), doc, doc.PathName) == ""
+    assert doc.Active is True
+
+    # активация не сработала -> явное предупреждение, а не тихий успех
+    class Stubborn(Doc):
+        @property
+        def Active(self):
+            return False
+
+        @Active.setter
+        def Active(self, v):
+            pass
+
+    stuck = Stubborn("part.m3d", r"D:\x\part.m3d")
+    note = server._opened_doc_note(App(stuck, other), stuck, stuck.PathName)
+    assert "ВНИМАНИЕ" in note
