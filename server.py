@@ -5135,12 +5135,13 @@ from kompas_mcp.tools import (
     eskd_symbols as _ext_eskd_symbols,
     cad_extra as _ext_cad_extra,
     mech as _ext_mech,
+    anim_cnc as _ext_anim_cnc,
 )
 
 _EXT_TOOLS = []
 for _mod in (
     _ext_part, _ext_assembly, _ext_draw2d, _ext_sheet_spec,
-    _ext_gost, _ext_library, _ext_eskd_symbols, _ext_cad_extra, _ext_mech,
+    _ext_gost, _ext_library, _ext_eskd_symbols, _ext_cad_extra, _ext_mech, _ext_anim_cnc,
 ):
     _EXT_TOOLS.extend(_mod.register(mcp, sys.modules[__name__]))
 
