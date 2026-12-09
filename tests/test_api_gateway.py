@@ -47,6 +47,13 @@ class Parse(unittest.TestCase):
             with self.assertRaises(G.GatewayError):
                 G.parse_ops(bad)
 
+    def test_help_and_find_must_be_strings(self):
+        """help:true раньше падал внутри (.partition по bool) — нужен понятный отказ."""
+        for bad in ('[{"obj":"top","help":true}]', '[{"obj":"top","find":5}]', '[{"help":""}]'):
+            with self.assertRaises(G.GatewayError) as ctx:
+                G.parse_ops(bad)
+            self.assertIn("нужно", str(ctx.exception))
+
     def test_help_and_find_need_no_com(self):
         ops = G.parse_ops('[{"help":"IExtrusion"},{"find":"depth"}]')
         self.assertFalse(G.needs_com(ops))

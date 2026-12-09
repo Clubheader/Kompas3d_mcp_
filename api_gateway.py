@@ -85,6 +85,11 @@ def parse_ops(text):
             raise GatewayError(f"[{i}] set без value")
         if "args" in op and not isinstance(op["args"], list):
             raise GatewayError(f"[{i}] args — список")
+        for nm in ("help", "find"):
+            if nm in op and not (isinstance(op[nm], str) and op[nm].strip()):
+                what = "пустоя строка" if isinstance(op[nm], str) else f"не строка ({type(op[nm]).__name__})"
+                raise GatewayError(
+                    f'[{i}] {nm} — {what}; нужно {{"help": "IИнтерфейс[.Член]"}} или {{"find": "Save"}}')
         obj = op.get("obj", "doc")
         if not (obj in ROOTS or (isinstance(obj, str) and obj.startswith("$"))):
             raise GatewayError(f"[{i}] obj: корень {ROOTS} или \"$имя\", а не {obj!r}")
